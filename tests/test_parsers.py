@@ -48,8 +48,10 @@ def test_paf():
 
 
 def test_winamax_state_extraction_and_parse():
+    # real pages define a second variable in the same <script>
     html = ('<script type="text/javascript">\n var PRELOADED_STATE = '
-            + json.dumps(WINAMAX_STATE) + ';\n        </script>')
+            + json.dumps(WINAMAX_STATE) + ';\n            var BETTING_CONFIGURATION = '
+            + '{"SOCKET_IO_SERVER": "x"};\n        </script>')
     state = winamax.extract_state(html)
     ev = winamax.parse_events(state, 36, "LaLiga")[0]
     assert ev.sr_id == 72478780

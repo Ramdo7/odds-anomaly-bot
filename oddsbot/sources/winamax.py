@@ -11,7 +11,7 @@ from ..names import pick_team
 from .base import Source, parse_over_under
 
 BASE = "https://www.winamax.es/apuestas-deportivas"
-_STATE = re.compile(r"var PRELOADED_STATE\s*=\s*(\{.*?\});\s*</script>", re.DOTALL)
+_STATE = re.compile(r"var PRELOADED_STATE\s*=\s*")
 
 _PLAYER = re.compile(r"^(Recibe|Comete|Realiza) (\d+) o más (faltas|remates a puerta|remates)$")
 _TEAM = re.compile(r"^Número de (tiros a puerta|tiros|faltas cometidas)(?: por (.+))?$")
@@ -23,7 +23,9 @@ def extract_state(html: str) -> dict:
     m = _STATE.search(html)
     if not m:
         raise ValueError("PRELOADED_STATE not found (page layout changed or request blocked)")
-    return json.loads(m.group(1))
+    # the same <script> also defines BETTING_CONFIGURATION, so decode exactly one object
+    state, _ = json.JSONDecoder().raw_decode(html, m.end())
+    return state
 
 
 def parse_events(state: dict, tournament_id: int, league_name: str = "") -> list[Event]:
