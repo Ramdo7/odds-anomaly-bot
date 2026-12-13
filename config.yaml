@@ -1,0 +1,29 @@
+# How often to read every bookmaker (seconds)
+poll_seconds: 180
+# Only matches starting within this window
+lookahead_hours: 48
+# Re-send the same alert after this many hours if it is still there
+resend_hours: 12
+
+sources:
+  codere: true     # also covers Sportium / Marcaapuestas (same player prices)
+  paf: true
+  winamax: true
+  bwin: true       # needs BWIN_ACCESS_ID in .env
+
+thresholds:
+  value_ev: 0.10          # "VALOR" with 2+ independent sources agreeing
+  value_ev_single: 0.25   # "VALOR" when only one other source prices the market
+  error_ev: 0.60          # "ERROR PROBABLE"
+  max_odds: 12.0
+  min_prob: 0.08
+  max_fit_rmse: 0.45
+  default_margin: 1.07
+
+# Each league needs its id in every bookmaker. See README "Adding a league".
+leagues:
+  - name: LaLiga
+    codere: 2903511051                 # NavigationService league NodeId
+    paf: football/spain/la_liga        # Kambi listView path
+    winamax: "1/32/36"                 # /apuestas-deportivas/sports/<sport>/<category>/<tournament>
+    bwin: 102829                       # competitionIds

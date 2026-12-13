@@ -1,0 +1,14 @@
+services:
+  oddsbot:
+    build: .
+    container_name: odds-anomaly-bot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./config.yaml:/app/config.yaml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
