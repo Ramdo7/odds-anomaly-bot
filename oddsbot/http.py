@@ -1,21 +1,18 @@
-"""Shared HTTP client."""
+"""Shared HTTP client.
+
+Several bookmakers (Winamax, Betfair, Luckia, Codere…) reject plain HTTP clients by
+their TLS/HTTP2 fingerprint, whatever the IP. curl_cffi impersonates a real Chrome
+handshake, which is accepted. Do not override the User-Agent: it must match the
+impersonated browser.
+"""
 from __future__ import annotations
 
-import httpx
+from curl_cffi.requests import AsyncSession
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-    ),
-    "Accept-Language": "es-ES,es;q=0.9",
-}
+IMPERSONATE = "chrome"
+HEADERS = {"Accept-Language": "es-ES,es;q=0.9"}
 
 
-def make_client(timeout: float = 20.0) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        headers=HEADERS,
-        timeout=timeout,
-        follow_redirects=True,
-        http2=False,
-    )
+def make_client(timeout: float = 25.0) -> AsyncSession:
+    return AsyncSession(impersonate=IMPERSONATE, headers=HEADERS, timeout=timeout,
+                        allow_redirects=True, max_clients=8)

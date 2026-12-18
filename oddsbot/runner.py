@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-import httpx
+from curl_cffi.requests import AsyncSession
 
 from .detector import Alert, detect
 from .matching import assign_event_keys, assign_player_keys
@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 SOURCE_CLASSES = {"codere": Codere, "paf": Paf, "winamax": Winamax, "bwin": Bwin}
 
 
-def build_sources(client: httpx.AsyncClient, cfg: dict) -> list[Source]:
+def build_sources(client: AsyncSession, cfg: dict) -> list[Source]:
     return [cls(client, cfg) for name, cls in SOURCE_CLASSES.items()
             if cfg["sources"].get(name, True)]
 
@@ -75,7 +75,7 @@ async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
     return quotes
 
 
-async def run_cycle(client: httpx.AsyncClient, cfg: dict, store: Store, telegram: Telegram,
+async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Telegram,
                     dry_run: bool = False) -> list[Alert]:
     sources = build_sources(client, cfg)
     quotes = await collect(sources, cfg)

@@ -7,7 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import Optional
 
-import httpx
+from curl_cffi.requests import AsyncSession
 
 from ..models import OVER, UNDER, Event, Quote
 
@@ -38,7 +38,7 @@ class Source(ABC):
     group: str = ""          # bookmakers sharing one odds feed share a group
     concurrency: int = 4
 
-    def __init__(self, client: httpx.AsyncClient, settings: dict):
+    def __init__(self, client: AsyncSession, settings: dict):
         self.client = client
         self.settings = settings
         self._sem = asyncio.Semaphore(self.concurrency)

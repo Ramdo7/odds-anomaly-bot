@@ -109,6 +109,9 @@ class Winamax(Source):
         if not path:
             return []
         state = extract_state(await self.get_text(f"{BASE}/sports/{path}"))
+        if not state.get("matches"):
+            # outside Spain Winamax serves a stub page with no matches instead of an error
+            raise RuntimeError("Winamax returned no matches: probably blocked (needs a Spanish IP)")
         tid = int(str(path).split("/")[-1])
         return parse_events(state, tid, league["name"])
 

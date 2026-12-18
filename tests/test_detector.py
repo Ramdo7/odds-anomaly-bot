@@ -1,4 +1,3 @@
-import httpx
 
 from oddsbot.detector import ERROR, VALUE, Thresholds, detect
 from oddsbot.matching import assign_event_keys, assign_player_keys
@@ -9,7 +8,7 @@ from oddsbot.sources import bwin, codere, paf, winamax
 from .fixtures import (BWIN_FIXTURE_VIEW, BWIN_FIXTURES, CODERE_EVENTS, CODERE_GAMES,
                        PAF_BETOFFERS, PAF_LISTVIEW, WINAMAX_STATE)
 
-CLIENT = httpx.AsyncClient()
+CLIENT = None   # parsers never use the client
 
 
 def all_quotes():

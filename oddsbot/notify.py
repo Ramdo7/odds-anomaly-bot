@@ -6,7 +6,7 @@ import logging
 import os
 from zoneinfo import ZoneInfo
 
-import httpx
+from curl_cffi.requests import AsyncSession
 
 from .detector import ERROR, Alert
 from .models import MATCH, PLAYER, STAT_LABELS_ES, UNDER
@@ -64,7 +64,7 @@ def format_alert(a: Alert) -> str:
 
 
 class Telegram:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: AsyncSession):
         self.client = client
         self.token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
         self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")

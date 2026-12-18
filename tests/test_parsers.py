@@ -1,6 +1,5 @@
 import json
 
-import httpx
 
 from oddsbot.models import CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, PLAYER, SHOTS, TEAM
 from oddsbot.sources import bwin, codere, paf, winamax
@@ -9,7 +8,7 @@ from oddsbot.sources.base import parse_over_under, parse_plus
 from .fixtures import (BWIN_FIXTURE_VIEW, BWIN_FIXTURES, CODERE_EVENTS, CODERE_GAMES,
                        PAF_BETOFFERS, PAF_LISTVIEW, WINAMAX_STATE)
 
-CLIENT = httpx.AsyncClient()
+CLIENT = None   # parsers never use the client
 
 
 def by(quotes, **kw):
