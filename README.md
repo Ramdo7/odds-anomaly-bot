@@ -60,6 +60,30 @@ docker compose logs -f
 
 Alert history lives in `./data/oddsbot.sqlite`.
 
+## Streaks (`/rachas`)
+
+Besides price anomalies, the bot builds a LaLiga history from SofaScore (current and previous
+season, cached in `data/history.sqlite`) and, for every over line the bookmakers offer, counts
+how often the event happened in the last 20 matches:
+
+* Team: shots, shots on target, corners, cards. Player: shots, shots on target, fouls won,
+  fouls committed, tackles (only matches where he played 60+ minutes).
+* Estimated probability `p = (hits + 2) / (n + 4)` (17/20 → 19/24 → estimated odds 1.26),
+  compared with the best price across bookmakers: `EV = best_odds × p − 1`.
+* Telegram: every pick with **EV ≥ +70 %** is pushed once (again only if its price improves);
+  `/rachas` lists today's picks with **EV ≥ +10 %**, `/manana` tomorrow's, `/estado` the bot status.
+  Only messages from `TELEGRAM_CHAT_ID` are answered.
+* A streak ignores the opponent and home/away, so a long streak against weak sides can show a
+  large EV that the market does not share. Thresholds live under `streaks:` in `config.yaml`.
+
+```bash
+python -m oddsbot sync      # first download of the history (a few minutes)
+python -m oddsbot rachas    # print today's / tomorrow's picks without sending anything
+```
+
+If another program reads the same Telegram bot (e.g. a second bot using the same token with
+polling), Telegram answers 409 and commands stop working: use a separate bot token.
+
 ## Measuring whether it works
 
 Every alert is stored with the price taken. Until kick-off the bot keeps updating the latest

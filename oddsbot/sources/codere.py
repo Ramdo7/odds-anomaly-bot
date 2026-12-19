@@ -8,13 +8,13 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from ..models import (CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
+from ..models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
                       SHOTS_ON_TARGET, TACKLES, TEAM, Event, Quote)
 from ..names import pick_team
 from .base import Source, parse_over_under, parse_plus
 
 BASE = "https://m.apuestas.codere.es/NavigationService"
-CATEGORIES = {"JUGADORES", "TIROS", "ESTADÍSTICAS", "CORNERS"}
+CATEGORIES = {"JUGADORES", "TIROS", "ESTADÍSTICAS", "CORNERS", "TARJETAS"}
 
 _PLAYER = re.compile(r"^(\d+)\+ (Faltas Recibidas|Faltas Cometidas|Entradas|Tiros a Puerta|Tiros)$")
 _PLAYER_STAT = {
@@ -27,8 +27,8 @@ _TEAM_STAT = {
     "Faltas Cometidas": FOULS_COMMITTED, "Entradas": TACKLES,
 }
 _MATCH_OU = {"Más/Menos Tiros": SHOTS, "Más/Menos Tiros a Puerta": SHOTS_ON_TARGET,
-             "Total Córner Más/Menos": CORNERS}
-_TEAM_CORNERS = re.compile(r"^Total Córners Más/Menos (.+)$")
+             "Total Córner Más/Menos": CORNERS, "Total Tarjetas Más/Menos": CARDS}
+_TEAM_CORNERS = re.compile(r"^Total (Córners|Tarjetas) Más/Menos (.+)$")
 _DATE = re.compile(r"/Date\((\d+)\)/")
 
 
@@ -90,12 +90,13 @@ def parse_games(src: Source, event: Event, games: list) -> list[Quote]:
 
         m = _TEAM_CORNERS.match(name)
         if m:
-            side_team = pick_team(m.group(1), event.home, event.away)
+            side_team = pick_team(m.group(2), event.home, event.away)
+            stat = CORNERS if m.group(1) == "Córners" else CARDS
             if side_team:
                 for r in results:
                     ou = parse_over_under(r["Name"])
                     if ou:
-                        quotes.append(src.quote(event, CORNERS, TEAM, side_team, ou[1], ou[0],
+                        quotes.append(src.quote(event, stat, TEAM, side_team, ou[1], ou[0],
                                                 r["Odd"], f"{name} {r['Name']}"))
     return quotes
 

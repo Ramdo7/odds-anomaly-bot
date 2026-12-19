@@ -1,6 +1,7 @@
 """Telegram messages (Spanish)."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import os
@@ -55,12 +56,73 @@ def format_alert(a: Alert) -> str:
         f"⚽ {html.escape(q.event.home)} - {html.escape(q.event.away)} · {kickoff}",
         f"🎯 {html.escape(selection_text(a))}",
         f"💰 Cuota <b>{q.odds:.2f}</b> en {html.escape(src)}",
-        f"📐 Cuota justa {a.fair_odds:.2f} ({a.fair_p:.0%}) según {len(a.refs)} fuente(s)",
+        f"📐 Cuota justa {a.fair_odds:.2f} ({a.fair_p:.0%}): la más prudente de {len(a.refs)} fuente(s)",
         "📊 " + " · ".join(html.escape(r) for r in refs),
     ]
     if a.level == ERROR:
         lines.append("⚠️ Diferencia muy grande: riesgo de anulación por error palpable.")
     return "\n".join(lines)
+
+
+def _num(x: float) -> str:
+    return f"{x:.2f}".replace(".", ",")
+
+
+def _streak_cond(pk) -> str:
+    stat = STAT_LABELS_ES.get(pk.stat, pk.stat)
+    return f"{pk.threshold}+ {stat}" if pk.line % 1 == 0.5 else f"más de {pk.line:g} {stat}"
+
+
+def format_streak_alert(pk) -> str:
+    kickoff = pk.start.astimezone(MADRID).strftime("%d/%m %H:%M")
+    src = SOURCE_NAMES.get(pk.best_source, pk.best_source)
+    others = " · ".join(f"{SOURCE_NAMES.get(s, s)} {_num(o)}" for s, o in
+                        sorted(pk.other_odds.items(), key=lambda kv: -kv[1]))
+    lines = [
+        f"🔥 <b>RACHA</b> · EV {pk.ev:+.0%}",
+        f"⚽ {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff}",
+        f"🎯 <b>{html.escape(pk.subject)}</b> — {html.escape(_streak_cond(pk))}",
+        f"📈 {pk.hits}/{pk.n} últimos partidos · {pk.run} seguidos",
+        f"📐 Cuota estimada {_num(pk.est_odds)} ({pk.p:.0%})",
+        f"💰 Mejor cuota <b>{_num(pk.best_odds)}</b> en {html.escape(src)}",
+    ]
+    if others:
+        lines.append(f"📊 Resto: {html.escape(others)}")
+    lines.append("ℹ️ Estimación por racha: no tiene en cuenta rival ni campo.")
+    return "\n".join(lines)
+
+
+def format_streak_list(picks, title: str, max_len: int = 3800) -> list[str]:
+    """One or more messages (Telegram limit is 4096 characters), grouped by match."""
+    if not picks:
+        return [f"{title}\nNo hay sucesos que cumplan el filtro."]
+    by_match: dict = {}
+    for pk in sorted(picks, key=lambda x: (x.start, x.home, -x.ev)):
+        by_match.setdefault((pk.start, pk.home, pk.away), []).append(pk)
+    blocks = []
+    for (start, home, away), items in by_match.items():
+        head = f"⚽ <b>{html.escape(home)} - {html.escape(away)}</b> · {start.astimezone(MADRID):%H:%M}"
+        rows = [f"• {html.escape(pk.subject)} {html.escape(_streak_cond(pk))} — {pk.hits}/{pk.n}"
+                f" · est {_num(pk.est_odds)} · {html.escape(SOURCE_NAMES.get(pk.best_source, pk.best_source))}"
+                f" {_num(pk.best_odds)} · <b>EV {pk.ev:+.0%}</b>" for pk in items]
+        blocks.append("\n".join([head, *rows]))
+    messages, current = [], f"{title} — {len(picks)} sucesos"
+
+    def add(piece: str, sep: str) -> None:
+        nonlocal current
+        if len(current) + len(sep) + len(piece) > max_len:
+            messages.append(current)
+            current = piece
+        else:
+            current += sep + piece
+
+    for b in blocks:
+        head, *rows = b.split("\n")
+        add(head, "\n\n")
+        for row in rows:          # a single match can have more rows than fit in one message
+            add(row, "\n")
+    messages.append(current)
+    return messages
 
 
 class Telegram:
@@ -85,3 +147,41 @@ class Telegram:
             log.error("Telegram error %s: %s", r.status_code, r.text[:200])
             return False
         return True
+
+    async def set_commands(self) -> None:
+        await self.client.post(f"https://api.telegram.org/bot{self.token}/setMyCommands", json={
+            "commands": [
+                {"command": "rachas", "description": "Sucesos de hoy con EV >= +10 %"},
+                {"command": "manana", "description": "Sucesos de mañana con EV >= +10 %"},
+                {"command": "estado", "description": "Estado del bot"},
+            ]})
+
+    async def poll_commands(self, handler) -> None:
+        """Long-poll getUpdates forever and pass commands from our own chat to handler(text)."""
+        offset = None
+        while True:
+            try:
+                params = {"timeout": 25, "allowed_updates": '["message"]'}
+                if offset is not None:
+                    params["offset"] = offset
+                r = await self.client.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
+                                          params=params, timeout=40)
+                if r.status_code == 409:
+                    log.error("Telegram 409: another program is reading this bot's updates "
+                              "(use a separate bot token for odds-anomaly-bot)")
+                    await asyncio.sleep(60)
+                    continue
+                for upd in r.json().get("result", []):
+                    offset = upd["update_id"] + 1
+                    msg = upd.get("message") or {}
+                    if str((msg.get("chat") or {}).get("id")) != str(self.chat_id):
+                        continue          # ignore anyone who is not you
+                    text = (msg.get("text") or "").strip()
+                    if text.startswith("/"):
+                        for reply in await handler(text):
+                            await self.send(reply)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Telegram polling error: %r", e)
+                await asyncio.sleep(5)

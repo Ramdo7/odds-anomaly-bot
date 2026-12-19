@@ -7,10 +7,15 @@ from datetime import datetime, timedelta, timezone
 
 from curl_cffi.requests import AsyncSession
 
+from collections import Counter
+from dataclasses import dataclass, field
+
 from .detector import Alert, detect
+from .history import History
+from .streaks import StreakPick, StreakSettings, compute as compute_streaks
 from .matching import assign_event_keys, assign_player_keys
 from .models import Event, Quote
-from .notify import Telegram, format_alert
+from .notify import Telegram, format_alert, format_streak_alert
 from .sources.base import Source
 from .sources.bwin import Bwin, BwinMissingKey
 from .sources.codere import Codere
@@ -75,25 +80,61 @@ async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
     return quotes
 
 
+@dataclass
+class BotState:
+    """Latest results, read by the Telegram command handler."""
+    picks: list = field(default_factory=list)
+    last_cycle: datetime | None = None
+    quotes_by_source: dict = field(default_factory=dict)
+    history_counts: dict = field(default_factory=dict)
+
+
 async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Telegram,
-                    dry_run: bool = False) -> list[Alert]:
+                    dry_run: bool = False, history: History | None = None,
+                    state: BotState | None = None) -> list[Alert]:
     sources = build_sources(client, cfg)
     quotes = await collect(sources, cfg)
-    alerts = detect(quotes, cfg["thresholds_obj"])
+    alerts = detect(quotes, cfg["thresholds_obj"]) if cfg.get("anomalies", True) else []
+
+    picks: list[StreakPick] = []
+    st = StreakSettings.from_cfg(cfg)
+    if history is not None:
+        try:
+            await history.sync()
+        except Exception as e:
+            log.warning("history sync failed: %r", e)
+        picks = compute_streaks(quotes, history.snapshot(), st, datetime.now(timezone.utc))
+        log.info("streaks: %d picks, %d with EV >= %+.0f%%", len(picks),
+                 sum(p.ev >= st.list_min_ev for p in picks), st.list_min_ev * 100)
+    if state is not None:
+        state.picks = picks
+        state.last_cycle = datetime.now(timezone.utc)
+        state.quotes_by_source = dict(Counter(q.source for q in quotes))
+        if history is not None:
+            state.history_counts = history.counts()
 
     # closing-line tracking for selections alerted earlier
     odds_by_key = {"|".join(str(x) for x in (*q.selection_key(), q.source)): q.odds for q in quotes}
     store.update_closing(odds_by_key, {a.key(): a.fair_p for a in alerts})
 
+    if dry_run:
+        return alerts          # the caller prints them; nothing is sent or stored
+
     sent = []
+    budget = cfg.get("max_alerts_per_cycle", 10)
     for a in alerts:
-        if dry_run:
-            print(format_alert(a), "\n")
-            sent.append(a)
-            continue
+        if len(sent) >= budget:
+            log.warning("alert cap reached (%d); remaining alerts not sent this cycle", budget)
+            break
         if not store.should_send(a, cfg.get("resend_hours", 12)):
             continue
         if await telegram.send(format_alert(a)):
             store.record_sent(a)
             sent.append(a)
+
+    for pk in picks:
+        if pk.ev < st.alert_min_ev:
+            break                   # picks are sorted by EV
+        if store.should_send_streak(pk) and await telegram.send(format_streak_alert(pk)):
+            store.record_streak(pk)
     return sent

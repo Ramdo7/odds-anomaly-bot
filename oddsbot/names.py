@@ -12,8 +12,15 @@ _TEAM_NOISE = {"fc", "cf", "cd", "ud", "sd", "rcd", "ca", "sad", "club", "de", "
 
 
 def norm(text: str) -> str:
-    """Lowercase, strip accents and punctuation, collapse spaces."""
-    text = unicodedata.normalize("NFKD", text or "")
+    """Lowercase, strip accents and punctuation, collapse spaces.
+
+    "López, Unai" (surname first, used by bwin and Kirolbet) becomes "unai lopez".
+    """
+    text = text or ""
+    if text.count(",") == 1:
+        last, first = (part.strip() for part in text.split(","))
+        text = f"{first} {last}"
+    text = unicodedata.normalize("NFKD", text)
     text = "".join(c for c in text if not unicodedata.combining(c))
     text = _PUNCT.sub(" ", text.lower())
     return _SPACES.sub(" ", text).strip()
@@ -47,6 +54,10 @@ def same_player(a: str, b: str) -> bool:
     na = na.replace(" jr", " junior")
     nb = nb.replace(" jr", " junior")
     ta, tb = na.split(), nb.split()
+    # "l sucic" / "luka sucic": an initial plus the same surname
+    if len(ta) >= 2 and len(tb) >= 2 and ta[-1] == tb[-1]:
+        if (len(ta[0]) == 1 and tb[0].startswith(ta[0])) or (len(tb[0]) == 1 and ta[0].startswith(tb[0])):
+            return True
     if set(ta) <= set(tb) or set(tb) <= set(ta):
         return ta[-1] in tb or tb[-1] in ta
     score = fuzz.token_sort_ratio(na, nb)

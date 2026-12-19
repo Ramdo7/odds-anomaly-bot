@@ -4,49 +4,145 @@
   python -m oddsbot once       # one cycle, print alerts instead of sending (dry run)
   python -m oddsbot check      # can this machine reach every bookmaker?
   python -m oddsbot report     # closing-line value of past alerts
+  python -m oddsbot sync       # download LaLiga history from SofaScore (first time: a few minutes)
+  python -m oddsbot rachas     # streak picks of today and tomorrow, printed (nothing sent)
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import logging
+import re
 import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 from .config import load_config, load_dotenv
 from .http import make_client
-from .notify import Telegram
-from .runner import build_sources, run_cycle
+from .history import History
+from .notify import MADRID, Telegram, format_alert, format_streak_list
+from .runner import BotState, build_sources, run_cycle
 from .storage import Store
+from .streaks import StreakSettings, todays
 
 log = logging.getLogger("oddsbot")
 
 
+def make_history(client, cfg: dict) -> History | None:
+    st = cfg.get("streaks") or {}
+    if not st.get("enabled", True):
+        return None
+    return History(client, cfg.get("history_db", "data/history.sqlite"), st)
+
+
+def command_handler(cfg: dict, state: BotState):
+    st = StreakSettings.from_cfg(cfg)
+
+    async def handle(text: str) -> list[str]:
+        cmd = text.split()[0].split("@")[0].lower()
+        today = datetime.now(MADRID).date()
+        if cmd in ("/rachas", "/hoy"):
+            day, label = today, "hoy"
+        elif cmd in ("/manana", "/mañana"):
+            day, label = today + timedelta(days=1), "mañana"
+        elif cmd == "/estado":
+            if not state.last_cycle:
+                return ["⏳ El bot aún no ha terminado su primer ciclo."]
+            ago = int((datetime.now(timezone.utc) - state.last_cycle).total_seconds() // 60)
+            src = ", ".join(f"{k} {v}" for k, v in sorted(state.quotes_by_source.items()))
+            h = state.history_counts
+            return [f"✅ Último ciclo hace {ago} min\nCuotas leídas: {src or 'ninguna'}\n"
+                    f"Histórico: {h.get('with_stats', 0)} partidos, {h.get('player_rows', 0)} filas de jugador\n"
+                    f"Rachas calculadas: {len(state.picks)}"]
+        else:
+            return ["Comandos:\n/rachas — sucesos de hoy con EV ≥ +10 %\n"
+                    "/manana — sucesos de mañana\n/estado — estado del bot"]
+        if not state.last_cycle:
+            return ["⏳ Calculando… el primer ciclo (y la descarga del histórico) aún no ha terminado."]
+        picks = todays(state.picks, day, st.list_min_ev)
+        return format_streak_list(picks, f"📊 <b>Rachas de {label}</b> (EV ≥ {st.list_min_ev:+.0%})")
+
+    return handle
+
+
 async def cmd_run(cfg: dict) -> None:
     store = Store(cfg["db_path"])
+    state = BotState()
     async with make_client() as client:
         tg = Telegram(client)
         if not tg.enabled:
             log.error("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing")
             return
-        while True:
-            started = time.monotonic()
-            try:
-                sent = await run_cycle(client, cfg, store, tg)
-                log.info("alerts sent: %d", len(sent))
-            except Exception:
-                log.exception("cycle failed")
-            await asyncio.sleep(max(10, cfg["poll_seconds"] - (time.monotonic() - started)))
+        history = make_history(client, cfg)
+        try:
+            await tg.set_commands()
+        except Exception as e:
+            log.warning("could not register Telegram commands: %r", e)
+        commands = asyncio.create_task(tg.poll_commands(command_handler(cfg, state)))
+        try:
+            while True:
+                started = time.monotonic()
+                try:
+                    sent = await run_cycle(client, cfg, store, tg, history=history, state=state)
+                    log.info("alerts sent: %d", len(sent))
+                except Exception:
+                    log.exception("cycle failed")
+                await asyncio.sleep(max(10, cfg["poll_seconds"] - (time.monotonic() - started)))
+        finally:
+            commands.cancel()
 
 
-async def cmd_once(cfg: dict) -> None:
+async def cmd_sync(cfg: dict) -> None:
+    async with make_client() as client:
+        history = make_history(client, cfg) or History(client, cfg.get("history_db", "data/history.sqlite"), {})
+        t0 = time.monotonic()
+        added = await history.sync(force=True)
+        print(f"{added} new matches in {time.monotonic() - t0:.0f}s; totals: {history.counts()}")
+
+
+async def cmd_rachas(cfg: dict) -> None:
+    store = Store(cfg["db_path"])
+    state = BotState()
+    async with make_client() as client:
+        history = make_history(client, cfg)
+        await run_cycle(client, cfg, store, Telegram(client), dry_run=True, history=history, state=state)
+    st = StreakSettings.from_cfg(cfg)
+    today = datetime.now(MADRID).date()
+    for day, label in ((today, "hoy"), (today + timedelta(days=1), "mañana")):
+        for msg in format_streak_list(todays(state.picks, day, st.list_min_ev),
+                                      f"Rachas de {label} (EV >= {st.list_min_ev:+.0%})"):
+            print(re.sub(r"</?b>", "", msg), "\n")
+    strong = [p for p in state.picks if p.ev >= st.alert_min_ev]
+    print(f"{len(state.picks)} picks computed; {len(strong)} would be pushed (EV >= {st.alert_min_ev:+.0%})")
+
+
+async def cmd_once(cfg: dict, show: int = 15) -> None:
+    """One cycle without sending: summary + the strongest alerts as plain text."""
     store = Store(cfg["db_path"])
     async with make_client() as client:
         alerts = await run_cycle(client, cfg, store, Telegram(client), dry_run=True)
-        print(f"{len(alerts)} alert(s)")
+    for a in alerts[:show]:
+        print(re.sub(r"</?b>", "", format_alert(a)), "\n")
+    by_level = Counter(a.level for a in alerts)
+    by_stat = Counter((a.quote.stat, a.quote.scope) for a in alerts)
+    by_source = Counter(a.quote.source for a in alerts)
+    print(f"{len(alerts)} alert(s): " + ", ".join(f"{k}={v}" for k, v in by_level.items()))
+    print("  by market: " + ", ".join(f"{s}/{sc}={v}" for (s, sc), v in by_stat.most_common()))
+    print("  by bookmaker: " + ", ".join(f"{k}={v}" for k, v in by_source.most_common()))
+    print(f"  (the bot sends at most {cfg.get('max_alerts_per_cycle', 10)} per cycle)")
 
 
 async def cmd_check(cfg: dict) -> None:
     async with make_client() as client:
+        try:
+            h = History(client, ":memory:", cfg.get("streaks") or {})
+            seasons = (await h._get(f"/unique-tournament/{h.tournament}/seasons") or {}).get("seasons", [])
+            evs = await h.finished_events(seasons[0]["id"], stop_at_known=True) if seasons else []
+            ok = bool(evs) and await h._get(f"/event/{evs[-1]['id']}/statistics")
+            print(f"{'sofascore':8s} {'OK ' if ok else 'FAIL'} {seasons[0]['name'] if seasons else ''}, "
+                  f"{len(evs)} finished matches listed")
+        except Exception as e:
+            print(f"{'sofascore':8s} FAIL {e!r}")
         for src in build_sources(client, cfg):
             try:
                 evs = []
@@ -82,7 +178,7 @@ def cmd_report(cfg: dict) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="oddsbot")
-    p.add_argument("command", choices=["run", "once", "check", "report"])
+    p.add_argument("command", choices=["run", "once", "check", "report", "sync", "rachas"])
     p.add_argument("--config", default="config.yaml")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
@@ -94,7 +190,8 @@ def main() -> None:
     if args.command == "report":
         cmd_report(cfg)
     else:
-        asyncio.run({"run": cmd_run, "once": cmd_once, "check": cmd_check}[args.command](cfg))
+        asyncio.run({"run": cmd_run, "once": cmd_once, "check": cmd_check, "sync": cmd_sync,
+                     "rachas": cmd_rachas}[args.command](cfg))
 
 
 if __name__ == "__main__":

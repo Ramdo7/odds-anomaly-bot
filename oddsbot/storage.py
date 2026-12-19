@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS alerts (
     first_seen   INTEGER, last_sent INTEGER,
     close_odds   REAL, close_fair_p REAL, close_seen INTEGER
 );
+CREATE TABLE IF NOT EXISTS streak_sent (
+    key TEXT PRIMARY KEY, odds REAL, ev REAL, sent_at INTEGER
+);
 """
 
 
@@ -58,6 +61,16 @@ class Store:
                 self.db.execute(
                     "UPDATE alerts SET close_odds=?, close_fair_p=?, close_seen=? WHERE key=?",
                     (quotes_by_key[k], fair_by_key.get(k), now, k))
+        self.db.commit()
+
+    def should_send_streak(self, pick, min_odds_rise: float = 0.05) -> bool:
+        """Each streak pick is pushed once, again only if its best price improves."""
+        row = self.db.execute("SELECT odds FROM streak_sent WHERE key=?", (pick.key(),)).fetchone()
+        return row is None or pick.best_odds >= row["odds"] * (1 + min_odds_rise)
+
+    def record_streak(self, pick) -> None:
+        self.db.execute("INSERT OR REPLACE INTO streak_sent VALUES (?,?,?,?)",
+                        (pick.key(), pick.best_odds, pick.ev, int(time.time())))
         self.db.commit()
 
     def report(self) -> list[sqlite3.Row]:

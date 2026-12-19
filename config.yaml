@@ -6,6 +6,28 @@ lookahead_hours: 48
 winamax_version: "3.79.0"
 # Re-send the same alert after this many hours if it is still there
 resend_hours: 12
+# Never send more than this many alerts in one cycle (strongest first)
+max_alerts_per_cycle: 10
+
+# Price anomalies between bookmakers (VALOR / ERROR PROBABLE alerts)
+anomalies: true
+
+# Streaks: hit rate of each event in the last matches vs the best odds on offer
+streaks:
+  enabled: true
+  window: 20                # last N LaLiga matches
+  min_games: 10             # ignore teams/players with fewer matches in the window
+  player_min_minutes: 60    # a player's match counts only if he played 60+ minutes
+  prior_hits: 2             # smoothing: p = (hits + 2) / (n + 4)  (17/20 -> 1.26)
+  prior_misses: 2
+  min_odds: 1.18
+  max_odds: 15.0
+  list_min_ev: 0.10         # /rachas shows events with EV >= +10 %
+  alert_min_ev: 0.70        # pushed automatically when EV >= +70 %
+  history_seasons: 2        # current + previous season from SofaScore
+  sofascore_tournament: 8   # LaLiga
+  sync_minutes: 30
+history_db: data/history.sqlite
 
 sources:
   codere: true     # also covers Sportium / Marcaapuestas (same player prices)
@@ -14,13 +36,14 @@ sources:
   bwin: true       # needs BWIN_ACCESS_ID in .env
 
 thresholds:
-  value_ev: 0.10          # "VALOR" with 2+ independent sources agreeing
+  value_ev: 0.12          # "VALOR": +12 % against EVERY other source (2+ of them)
   value_ev_single: 0.25   # "VALOR" when only one other source prices the market
   error_ev: 0.60          # "ERROR PROBABLE"
   max_odds: 12.0
   min_prob: 0.08
   max_fit_rmse: 0.45
   default_margin: 1.07
+  min_margin: 1.05        # bookmakers always charge at least this on player ladders
 
 # Each league needs its id in every bookmaker. See README "Adding a league".
 leagues:

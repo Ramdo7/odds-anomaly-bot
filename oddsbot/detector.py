@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from statistics import median
 from typing import Optional
 
 from .fair import LadderFit, LadderPoint, devig_two_way, expected_value, fit_ladder, implied
@@ -15,13 +14,14 @@ ERROR = "error"
 
 @dataclass
 class Thresholds:
-    value_ev: float = 0.10          # +10 % with 2+ independent sources agreeing
+    value_ev: float = 0.12          # +12 % against EVERY other source (2+ of them)
     value_ev_single: float = 0.25   # needed when only one other source has the market
     error_ev: float = 0.60          # "probable error"
     max_odds: float = 12.0
     min_prob: float = 0.08
     max_fit_rmse: float = 0.45      # logit units; worse ladders are ignored
     default_margin: float = 1.07    # used for a lone one-sided price
+    min_margin: float = 1.05        # floor for the fitted margin of one-sided ladders
 
 
 @dataclass
@@ -34,11 +34,11 @@ class SourceView:
     prices: dict = field(default_factory=dict)     # (line, side) -> odds
     fit: Optional[LadderFit] = None
 
-    def build(self) -> None:
+    def build(self, th: "Thresholds") -> None:
         pts = [LadderPoint(int(round(l + 0.5)), p, True) for l, p in self.two_way.items()]
         pts += [LadderPoint(int(round(l + 0.5)), p, False) for l, p in self.one_sided.items()
                 if l not in self.two_way]
-        self.fit = fit_ladder(pts)
+        self.fit = fit_ladder(pts, min_margin=th.min_margin)
 
     def p_over(self, line: float, th: Thresholds) -> Optional[float]:
         if line in self.two_way:
@@ -72,7 +72,7 @@ class Alert:
         return "|".join(str(x) for x in (*q.selection_key(), q.source))
 
 
-def build_views(quotes: list[Quote]) -> dict:
+def build_views(quotes: list[Quote], th: Thresholds) -> dict:
     """market_key -> group -> SourceView"""
     views: dict = defaultdict(dict)
     grouped: dict = defaultdict(list)
@@ -91,13 +91,13 @@ def build_views(quotes: list[Quote]) -> dict:
                 v.two_way[line] = devig_two_way(sides[OVER], sides[UNDER])
             elif OVER in sides:
                 v.one_sided[line] = implied(sides[OVER])
-        v.build()
+        v.build(th)
         views[mkey][group] = v
     return views
 
 
 def detect(quotes: list[Quote], th: Thresholds) -> list[Alert]:
-    views = build_views(quotes)
+    views = build_views(quotes, th)
     alerts: dict = {}
     for q in quotes:
         if q.odds > th.max_odds or q.odds <= 1.0:
@@ -114,7 +114,9 @@ def detect(quotes: list[Quote], th: Thresholds) -> list[Alert]:
                 ref_prices[group] = v.prices[(q.line, q.side)]
         if not refs:
             continue
-        fair_p = median(refs.values())
+        # conservative: the price must be good against EVERY other bookmaker, so use the
+        # reference least favourable to this bet (prop prices disagree a lot between books)
+        fair_p = min(refs.values())
         if fair_p < th.min_prob:
             continue
         ev = expected_value(q.odds, fair_p)

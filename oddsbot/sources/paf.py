@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from ..models import (CORNERS, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
+from ..models import (CARDS, CORNERS, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
                       TEAM, UNDER, Event, Quote)
 from ..names import pick_team
 from .base import Source
@@ -18,9 +18,10 @@ _PLAYER = {
     "Player's shots": SHOTS,
 }
 _TEAM = re.compile(r"^Total (Shots on Target|Shots|Fouls conceded|Corners) by (.+?)(?: \(Settled.*\))?$")
-_MATCH = re.compile(r"^Total (Shots on Target|Shots|Fouls conceded|Corners)(?: \(Settled.*\))?$")
+_MATCH = re.compile(r"^Total (Shots on Target|Shots|Fouls conceded|Corners|Cards)(?: \(Settled.*\))?$")
+_TEAM_CARDS = re.compile(r"^Total Cards - (.+)$")
 _STAT = {"Shots": SHOTS, "Shots on Target": SHOTS_ON_TARGET,
-         "Fouls conceded": FOULS_COMMITTED, "Corners": CORNERS}
+         "Fouls conceded": FOULS_COMMITTED, "Corners": CORNERS, "Cards": CARDS}
 
 
 def _strip_settled(label: str) -> str:
@@ -61,10 +62,15 @@ def parse_betoffers(src: Source, event: Event, data: dict) -> list[Quote]:
 
         m = _TEAM.match(label)
         scope, subject = None, None
+        cards = _TEAM_CARDS.match(label)
         if m:
             subject = pick_team(m.group(2), event.home, event.away)
             scope = TEAM if subject else None
             stat = _STAT[m.group(1)]
+        elif cards:
+            subject = pick_team(cards.group(1), event.home, event.away)
+            scope = TEAM if subject else None
+            stat = CARDS
         else:
             m = _MATCH.match(label)
             if m:

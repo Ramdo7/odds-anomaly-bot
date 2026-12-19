@@ -64,10 +64,12 @@ class LadderFit:
         return poisson_sf(k, self.lam)
 
 
-def fit_ladder(points: Iterable[LadderPoint]) -> Optional[LadderFit]:
+def fit_ladder(points: Iterable[LadderPoint], min_margin: float = 1.0) -> Optional[LadderFit]:
     """Fit Poisson(lam) and a margin to a ladder of probabilities.
 
     Needs at least two distinct thresholds; returns None otherwise.
+    min_margin is a floor for the margin of one-sided prices: bookmakers always
+    charge one, and a fit that finds none makes their prices look fair.
     """
     pts = [pt for pt in points if 0 < pt.p < 1]
     if len({pt.k for pt in pts}) < 2:
@@ -76,7 +78,7 @@ def fit_ladder(points: Iterable[LadderPoint]) -> Optional[LadderFit]:
     for lam in _LAMBDA_GRID:
         model = [poisson_sf(pt.k, lam) for pt in pts]
         ratios = [pt.p / m for pt, m in zip(pts, model) if not pt.fair and m > 1e-4]
-        margin = min(1.5, max(1.0, median(ratios))) if ratios else 1.0
+        margin = min(1.5, max(min_margin, median(ratios))) if ratios else 1.0
         err = 0.0
         for pt, m in zip(pts, model):
             pred = min(0.995, m * (1.0 if pt.fair else margin))
