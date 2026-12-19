@@ -12,7 +12,7 @@ and flags prices with a large expected value (EV).
 |---|---|---|---|
 | Codere (+ Sportium / Marcaapuestas, same feed) | public JSON API | fouls won/committed, tackles, shots, shots on target | shots, shots on target, fouls, tackles, corners |
 | Paf (Kambi) | public offering API | fouls committed, shots, shots on target (Opta) | shots, shots on target, fouls, corners |
-| Winamax | `PRELOADED_STATE` embedded in each match page | fouls won/committed, shots, shots on target | shots, shots on target, fouls, corners |
+| Winamax | Socket.IO API (`tournament:<id>` / `match:<id>` routes) | fouls won/committed, shots, shots on target | shots, shots on target, fouls, corners |
 | bwin | CDS API (needs the site's public access id) | fouls committed, tackles, shots, shots on target | shots, shots on target, corners |
 
 ## How the fair price is computed
@@ -85,5 +85,6 @@ pip install pytest && python -m pytest -q
 ## Notes
 
 * For personal use. Requests are light (one cycle every 3 minutes) and only read public pages.
+* Requests impersonate Chrome's TLS fingerprint (curl_cffi): several bookmakers reject plain HTTP clients even from Spanish IPs.
 * Bookmakers change their front-ends; if a source starts failing, `check` shows which one.
 * Betting involves risk of loss. +18. [juegoseguro.es](https://www.juegoseguro.es)

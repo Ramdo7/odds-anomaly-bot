@@ -2,6 +2,8 @@
 poll_seconds: 180
 # Only matches starting within this window
 lookahead_hours: 48
+# Winamax Socket.IO front-end version (update if Winamax starts rejecting requests)
+winamax_version: "3.79.0"
 # Re-send the same alert after this many hours if it is still there
 resend_hours: 12
 

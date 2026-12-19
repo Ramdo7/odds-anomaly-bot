@@ -1,8 +1,18 @@
-"""Winamax (winamax.es) — every page embeds its full state as `var PRELOADED_STATE = {...};`."""
+"""Winamax (winamax.es).
+
+Real browsers get the full odds embedded in each page (`var PRELOADED_STATE = {...}`),
+but servers get an empty shell. The same data comes from Winamax's Socket.IO server
+(Engine.IO v3, long-polling): send `["m", {"requestId": <uuid>, "route": "tournament:36"}]`
+or `"match:<id>"` and wait for the reply carrying the same requestId. The reply has the
+same shape as PRELOADED_STATE (matches / bets / outcomes / odds).
+"""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
+import uuid
 from datetime import datetime, timezone
 
 from ..models import (CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
@@ -11,6 +21,9 @@ from ..names import pick_team
 from .base import Source, parse_over_under
 
 BASE = "https://www.winamax.es/apuestas-deportivas"
+SOCKET_URL = "https://sports-eu-west-3.winamax.es/uof-sports-server/socket.io/"
+SOCKET_VERSION = "3.79.0"     # front-end version the site announces; override in config
+REPLY_TIMEOUT = 15.0
 _STATE = re.compile(r"var PRELOADED_STATE\s*=\s*")
 
 _PLAYER = re.compile(r"^(Recibe|Comete|Realiza) (\d+) o más (faltas|remates a puerta|remates)$")
@@ -26,6 +39,26 @@ def extract_state(html: str) -> dict:
     # the same <script> also defines BETTING_CONFIGURATION, so decode exactly one object
     state, _ = json.JSONDecoder().raw_decode(html, m.end())
     return state
+
+
+def decode_payload(text: str) -> list[str]:
+    """Engine.IO v3 polling payload: '<len>:<packet><len>:<packet>...'."""
+    packets, i = [], 0
+    while i < len(text):
+        colon = text.find(":", i)
+        if colon < 0:
+            break
+        try:
+            n = int(text[i:colon])
+        except ValueError:
+            break
+        packets.append(text[colon + 1:colon + 1 + n])
+        i = colon + 1 + n
+    return packets
+
+
+def encode_packet(packet: str) -> str:
+    return f"{len(packet)}:{packet}"
 
 
 def parse_events(state: dict, tournament_id: int, league_name: str = "") -> list[Event]:
@@ -102,19 +135,55 @@ def parse_match(src: Source, event: Event, state: dict) -> list[Quote]:
 class Winamax(Source):
     name = "winamax"
     group = "winamax"
-    concurrency = 2   # pages are ~1 MB each
+    concurrency = 2
+
+    def _params(self, sid: str | None = None) -> dict:
+        p = {"language": "ES", "version": self.settings.get("winamax_version", SOCKET_VERSION),
+             "embed": "false", "EIO": "3", "transport": "polling", "t": str(time.time_ns())}
+        if sid:
+            p["sid"] = sid
+        return p
+
+    async def request(self, payload: dict, timeout: float = REPLY_TIMEOUT) -> dict:
+        """Open a Socket.IO session, send one 'm' request and return the matching reply."""
+        async with self._sem:
+            r = await self.client.get(SOCKET_URL, params=self._params())
+            r.raise_for_status()
+            packets = decode_payload(r.text)
+            if not packets or not packets[0].startswith("0"):
+                raise RuntimeError(f"unexpected Socket.IO handshake: {r.text[:80]!r}")
+            sid = json.loads(packets[0][1:])["sid"]
+
+            rid = str(uuid.uuid4())
+            body = encode_packet("42" + json.dumps(["m", {"requestId": rid, **payload}]))
+            r = await self.client.post(SOCKET_URL, params=self._params(sid), data=body,
+                                       headers={"Content-Type": "text/plain;charset=UTF-8"})
+            r.raise_for_status()
+
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                r = await self.client.get(SOCKET_URL, params=self._params(sid))
+                r.raise_for_status()
+                for pk in decode_payload(r.text):
+                    if not pk.startswith("42"):
+                        continue          # '40' connect ack, '3' pong, …
+                    event, *args = json.loads(pk[2:])
+                    data = args[0] if args else None
+                    if event == "m" and isinstance(data, dict) and data.get("requestId") == rid:
+                        return data
+                await asyncio.sleep(0.2)
+            raise TimeoutError(f"Winamax did not answer {payload.get('route')} in {timeout:.0f}s")
 
     async def list_events(self, league: dict) -> list[Event]:
         path = league.get("winamax")
         if not path:
             return []
-        state = extract_state(await self.get_text(f"{BASE}/sports/{path}"))
-        if not state.get("matches"):
-            # outside Spain Winamax serves a stub page with no matches instead of an error
-            raise RuntimeError("Winamax returned no matches: probably blocked (needs a Spanish IP)")
         tid = int(str(path).split("/")[-1])
+        state = await self.request({"route": f"tournament:{tid}"})
+        if not state.get("matches"):
+            raise RuntimeError("Winamax returned no matches for the tournament")
         return parse_events(state, tid, league["name"])
 
     async def event_quotes(self, event: Event) -> list[Quote]:
-        state = extract_state(await self.get_text(f"{BASE}/match/{event.source_id}"))
+        state = await self.request({"route": f"match:{event.source_id}"})
         return parse_match(self, event, state)
