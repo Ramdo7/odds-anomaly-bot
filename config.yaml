@@ -17,6 +17,7 @@ streaks:
   enabled: true
   window: 20                # last N LaLiga matches
   min_games: 10             # ignore teams/players with fewer matches in the window
+  min_hit_rate: 0.60        # only streaks: the event happened in at least 60 % of those matches
   player_min_minutes: 60    # a player's match counts only if he played 60+ minutes
   prior_hits: 2             # smoothing: p = (hits + 2) / (n + 4)  (17/20 -> 1.26)
   prior_misses: 2
@@ -34,6 +35,7 @@ sources:
   paf: true
   winamax: true
   bwin: true       # needs BWIN_ACCESS_ID in .env
+  888sport: true
 
 thresholds:
   value_ev: 0.12          # "VALOR": +12 % against EVERY other source (2+ of them)
@@ -52,3 +54,4 @@ leagues:
     paf: football/spain/la_liga        # Kambi listView path
     winamax: "1/32/36"                 # /apuestas-deportivas/sports/<sport>/<category>/<tournament>
     bwin: 102829                       # competitionIds
+    e888: football/spain/spanish-la-liga-primera   # 888sport tournament path

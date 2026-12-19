@@ -15,7 +15,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from ..models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
+from ..models import (CARDS, CORNERS, SAVES, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
                       SHOTS_ON_TARGET, TEAM, Event, Quote)
 from ..names import pick_team
 from .base import Source, parse_over_under
@@ -30,6 +30,7 @@ _PLAYER = re.compile(r"^(Recibe|Comete|Realiza) (\d+) o más (faltas|remates a p
 _TEAM = re.compile(r"^Número de (tiros a puerta|tiros|faltas cometidas)(?: por (.+))?$")
 _CORNERS = re.compile(r"^Número total córneres(?: (.+))?$")
 _CARDS = re.compile(r"^Número total de tarjetas(?: (.+))?$")
+_SAVES = re.compile(r"^Número (?:total )?de paradas(?: del portero)?(?: (?:de|por) (.+))?$")
 _STAT = {"tiros": SHOTS, "tiros a puerta": SHOTS_ON_TARGET, "faltas cometidas": FOULS_COMMITTED}
 
 
@@ -120,6 +121,8 @@ def parse_match(src: Source, event: Event, state: dict) -> list[Quote]:
                 m = _CARDS.match(title)
                 if m:
                     stat, team = CARDS, m.group(1)
+                elif (m := _SAVES.match(title)):
+                    stat, team = SAVES, m.group(1)
         if not stat:
             continue
         if team:

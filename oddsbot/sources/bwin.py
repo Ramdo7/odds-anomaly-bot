@@ -10,7 +10,7 @@ import os
 import re
 from datetime import datetime
 
-from ..models import (CARDS, CORNERS, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
+from ..models import (CARDS, CORNERS, SAVES, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
                       TACKLES, TEAM, Event, Quote)
 from ..names import pick_team
 from .base import Source, parse_over_under, parse_plus
@@ -20,7 +20,7 @@ BASE = "https://www.bwin.es/cds-api/bettingoffer"
 _PLAYER = re.compile(r"^(\d+) o más (entradas|faltas|tiros a portería|tiros)$")
 _PLAYER_STAT = {"entradas": TACKLES, "faltas": FOULS_COMMITTED,
                 "tiros a portería": SHOTS_ON_TARGET, "tiros": SHOTS}
-_TEAM_SHOTS = re.compile(r"^(.+): (Tiros a portería|Tiros)$")
+_TEAM_SHOTS = re.compile(r"^(.+): (Tiros a portería|Tiros|Paradas del portero)$")
 _TEAM_CORNERS = re.compile(r"^(.+) - Total de (córners|tarjetas)$")
 
 
@@ -75,12 +75,13 @@ def parse_fixture(src: Source, event: Event, data: dict) -> list[Quote]:
         m = _TEAM_SHOTS.match(name)
         if m:
             team = pick_team(m.group(1), event.home, event.away)
-            stat = SHOTS_ON_TARGET if m.group(2) == "Tiros a portería" else SHOTS
+            stat = {"Tiros a portería": SHOTS_ON_TARGET, "Tiros": SHOTS}.get(m.group(2), SAVES)
             if team:
                 for label, price in opts:
                     line = parse_plus(label)
-                    if line is not None:
-                        quotes.append(src.quote(event, stat, TEAM, team, line, OVER, price,
+                    ou = (OVER, line) if line is not None else parse_over_under(label)
+                    if ou:
+                        quotes.append(src.quote(event, stat, TEAM, team, ou[1], ou[0], price,
                                                 f"{name} {label}"))
             continue
 

@@ -13,6 +13,7 @@ FOULS_WON = "fouls_won"
 TACKLES = "tackles"
 CORNERS = "corners"
 CARDS = "cards"
+SAVES = "saves"
 
 STAT_LABELS_ES = {
     SHOTS: "remates",
@@ -22,6 +23,7 @@ STAT_LABELS_ES = {
     TACKLES: "entradas",
     CORNERS: "córners",
     CARDS: "tarjetas",
+    SAVES: "paradas",
 }
 
 PLAYER = "player"

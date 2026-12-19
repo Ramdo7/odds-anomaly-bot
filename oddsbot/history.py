@@ -9,8 +9,11 @@ identical in Barcelona - Real Sociedad, 19/12/2026). ESPN has no per-player tack
 Each finished match is downloaded once; matches not played yet are remembered with their
 date and only asked for again after kick-off.
 
-Team stats  : shots, shots on target, corners, cards (yellow + red)
+Team stats  : shots, shots on target, corners, cards (yellow + red), fouls committed, saves
 Player stats: minutes, shots, shots on target, fouls won, fouls committed
+
+ESPN's per-goalkeeper saves are unreliable (1 instead of 4 for Joan García on 19/12/2026),
+so goalkeeper markets use the team's saves in the matches that goalkeeper played.
 """
 from __future__ import annotations
 
@@ -24,14 +27,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SHOTS, SHOTS_ON_TARGET
+from .models import CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SAVES, SHOTS, SHOTS_ON_TARGET
 
 log = logging.getLogger(__name__)
 
 CORE = "https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league}/seasons/{year}/types/1/events"
 SITE = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/summary"
 
-TEAM_KEYS = {"totalShots": SHOTS, "shotsOnTarget": SHOTS_ON_TARGET, "wonCorners": CORNERS}
+TEAM_KEYS = {"totalShots": SHOTS, "shotsOnTarget": SHOTS_ON_TARGET, "wonCorners": CORNERS,
+             "foulsCommitted": FOULS_COMMITTED, "saves": SAVES}
+SCHEMA_VERSION = "2"     # bump when tables change: the history is rebuilt once
 PLAYER_KEYS = {"totalShots": SHOTS, "shotsOnTarget": SHOTS_ON_TARGET,
                "foulsSuffered": FOULS_WON, "foulsCommitted": FOULS_COMMITTED}
 _EVENT_ID = re.compile(r"/events/(\d+)")
@@ -45,6 +50,7 @@ CREATE TABLE IF NOT EXISTS hist_matches (
 CREATE TABLE IF NOT EXISTS hist_team (
     event_id INTEGER, team_id INTEGER, ts INTEGER,
     shots INTEGER, shots_on_target INTEGER, corners INTEGER, cards INTEGER,
+    fouls_committed INTEGER, saves INTEGER,
     PRIMARY KEY (event_id, team_id)
 );
 CREATE TABLE IF NOT EXISTS hist_player (
@@ -125,6 +131,7 @@ class Snapshot:
     player_rows: dict = field(default_factory=lambda: defaultdict(list))  # player_id -> [row] newest first
     player_names: dict = field(default_factory=dict)                     # player_id -> name
     team_players: dict = field(default_factory=lambda: defaultdict(set))  # team_id -> {player_id}
+    team_match: dict = field(default_factory=dict)                       # (event_id, team_id) -> row
 
 
 def current_season(now: datetime | None = None) -> int:
@@ -140,11 +147,21 @@ class History:
         self.client = client
         self.db = sqlite3.connect(db_path)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self._migrate()
         self.league = settings.get("espn_league", "esp.1")
         self.n_seasons = settings.get("history_seasons", 2)
         self.sync_every = settings.get("sync_minutes", 30) * 60
         self._sem = asyncio.Semaphore(4)
+
+    def _migrate(self) -> None:
+        self.db.execute("CREATE TABLE IF NOT EXISTS hist_meta (key TEXT PRIMARY KEY, value TEXT)")
+        if self._meta("schema_version") != SCHEMA_VERSION:
+            for t in ("hist_matches", "hist_team", "hist_player", "hist_pending"):
+                self.db.execute(f"DROP TABLE IF EXISTS {t}")
+            self.db.execute("DELETE FROM hist_meta")
+            self.db.executescript(SCHEMA)
+            self._set_meta("schema_version", SCHEMA_VERSION)
+        self.db.executescript(SCHEMA)
 
     # ---------------------------------------------------------------- download
     async def _get(self, url: str, params: dict | None = None) -> dict | None:
@@ -194,8 +211,9 @@ class History:
                     (event_id, season, info["ts"], info["home_id"], info["home_name"],
                      info["away_id"], info["away_name"], int(ok)))
         for team_id, t in info["teams"].items():
-            cur.execute("INSERT OR REPLACE INTO hist_team VALUES (?,?,?,?,?,?,?)",
-                        (event_id, team_id, info["ts"], t[SHOTS], t[SHOTS_ON_TARGET], t[CORNERS], t[CARDS]))
+            cur.execute("INSERT OR REPLACE INTO hist_team VALUES (?,?,?,?,?,?,?,?,?)",
+                        (event_id, team_id, info["ts"], t[SHOTS], t[SHOTS_ON_TARGET], t[CORNERS], t[CARDS],
+                         t[FOULS_COMMITTED], t[SAVES]))
         for p in info["players"]:
             cur.execute("INSERT OR REPLACE INTO hist_player VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (event_id, p["player_id"], p["team_id"], info["ts"], p["name"], p["minutes"],
@@ -240,7 +258,9 @@ class History:
             snap.team_names[r["home_id"]] = r["home_name"]
             snap.team_names[r["away_id"]] = r["away_name"]
         for r in self.db.execute("SELECT * FROM hist_team ORDER BY ts DESC"):
-            snap.team_series[r["team_id"]].append(dict(r))
+            row = dict(r)
+            snap.team_series[r["team_id"]].append(row)
+            snap.team_match[(r["event_id"], r["team_id"])] = row
         for r in self.db.execute("SELECT * FROM hist_player ORDER BY ts DESC"):
             snap.player_rows[r["player_id"]].append(dict(r))
             snap.player_names.setdefault(r["player_id"], r["name"])   # newest spelling

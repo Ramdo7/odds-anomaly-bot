@@ -13,19 +13,20 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .history import Snapshot
-from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, OVER, PLAYER, SHOTS,
+from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, OVER, PLAYER, SAVES, SHOTS,
                      SHOTS_ON_TARGET, TEAM, Quote)
 from .names import same_player, team_similarity
 
 MADRID = ZoneInfo("Europe/Madrid")
-TEAM_STATS = {SHOTS, SHOTS_ON_TARGET, CORNERS, CARDS}
-PLAYER_STATS = {SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED}   # ESPN has no player tackles
+TEAM_STATS = {SHOTS, SHOTS_ON_TARGET, CORNERS, CARDS, FOULS_COMMITTED, SAVES}
+PLAYER_STATS = {SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED, SAVES}   # ESPN has no player tackles
 
 
 @dataclass
 class StreakSettings:
     window: int = 20
     min_games: int = 10
+    min_hit_rate: float = 0.60     # only real streaks: event happened in >= 60 % of the matches
     player_min_minutes: int = 60
     prior_hits: float = 2.0
     prior_misses: float = 2.0
@@ -147,15 +148,21 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
             values = [r[q.stat] for r in snap.team_series.get(sid, []) if r.get(q.stat) is not None][:st.window]
             display = ev.home if q.subject == "home" else ev.away
         else:
-            rows = [r for r in snap.player_rows.get(sid, [])
-                    if r["minutes"] >= st.player_min_minutes and r.get(q.stat) is not None]
-            values = [r[q.stat] for r in rows[:st.window]]
+            rows = [r for r in snap.player_rows.get(sid, []) if r["minutes"] >= st.player_min_minutes]
+            if q.stat == SAVES:
+                # goalkeeper: his team's saves in the matches he played
+                team_rows = (snap.team_match.get((r["event_id"], r["team_id"])) for r in rows)
+                values = [t[SAVES] for t in team_rows if t and t.get(SAVES) is not None][:st.window]
+            else:
+                values = [r[q.stat] for r in rows if r.get(q.stat) is not None][:st.window]
             display = snap.player_names.get(sid, q.subject)
 
         n = len(values)
         if n < st.min_games:
             continue
         hits, run = count(values, q.threshold)
+        if hits / n < st.min_hit_rate:
+            continue            # not a streak; smoothing would also inflate rare events
         p = (hits + st.prior_hits) / (n + st.prior_hits + st.prior_misses)
         best_source = max(by_source, key=by_source.get)
         best = by_source[best_source]

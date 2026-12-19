@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from ..models import (CARDS, CORNERS, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
+from ..models import (CARDS, CORNERS, SAVES, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
                       TEAM, UNDER, Event, Quote)
 from ..names import pick_team
 from .base import Source
@@ -20,6 +20,8 @@ _PLAYER = {
 _TEAM = re.compile(r"^Total (Shots on Target|Shots|Fouls conceded|Corners) by (.+?)(?: \(Settled.*\))?$")
 _MATCH = re.compile(r"^Total (Shots on Target|Shots|Fouls conceded|Corners|Cards)(?: \(Settled.*\))?$")
 _TEAM_CARDS = re.compile(r"^Total Cards - (.+)$")
+_TEAM_SAVES = re.compile(r"^Goalkeeper Saves - (.+?)(?: \(Settled.*\))?$")
+_MATCH_SAVES = re.compile(r"^Goalkeeper Saves(?: \(Settled.*\))?$")
 _STAT = {"Shots": SHOTS, "Shots on Target": SHOTS_ON_TARGET,
          "Fouls conceded": FOULS_COMMITTED, "Corners": CORNERS, "Cards": CARDS}
 
@@ -63,6 +65,7 @@ def parse_betoffers(src: Source, event: Event, data: dict) -> list[Quote]:
         m = _TEAM.match(label)
         scope, subject = None, None
         cards = _TEAM_CARDS.match(label)
+        saves = _TEAM_SAVES.match(label)
         if m:
             subject = pick_team(m.group(2), event.home, event.away)
             scope = TEAM if subject else None
@@ -71,6 +74,12 @@ def parse_betoffers(src: Source, event: Event, data: dict) -> list[Quote]:
             subject = pick_team(cards.group(1), event.home, event.away)
             scope = TEAM if subject else None
             stat = CARDS
+        elif saves:
+            subject = pick_team(saves.group(1), event.home, event.away)
+            scope = TEAM if subject else None
+            stat = SAVES
+        elif _MATCH_SAVES.match(label):
+            scope, subject, stat = MATCH, "match", SAVES
         else:
             m = _MATCH.match(label)
             if m:

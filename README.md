@@ -14,6 +14,7 @@ and flags prices with a large expected value (EV).
 | Paf (Kambi) | public offering API | fouls committed, shots, shots on target (Opta) | shots, shots on target, fouls, corners |
 | Winamax | Socket.IO API (`tournament:<id>` / `match:<id>` routes) | fouls won/committed, shots, shots on target | shots, shots on target, fouls, corners |
 | bwin | CDS API (needs the site's public access id) | fouls committed, tackles, shots, shots on target | shots, shots on target, corners |
+| 888sport | Spectate JSON API (cookies from the website) | shots, shots on target | shots, shots on target, corners |
 
 ## How the fair price is computed
 
@@ -66,8 +67,9 @@ Besides price anomalies, the bot builds a LaLiga history from ESPN's public API 
 previous season, cached in `data/history.sqlite`; SofaScore blocks data-centre IPs) and, for every over line the bookmakers offer, counts
 how often the event happened in the last 20 matches:
 
-* Team: shots, shots on target, corners, cards. Player: shots, shots on target, fouls won,
-  fouls committed (only matches where he played 60+ minutes; ESPN has no player tackles).
+* Team: shots, shots on target, corners, cards, fouls committed, goalkeeper saves. Player: shots,
+  shots on target, fouls won, fouls committed, goalkeeper saves (only matches where he played 60+
+  minutes; ESPN has no player tackles, and a goalkeeper's saves are taken from his team's saves).
 * Estimated probability `p = (hits + 2) / (n + 4)` (17/20 → 19/24 → estimated odds 1.26),
   compared with the best price across bookmakers: `EV = best_odds × p − 1`.
 * Telegram: every pick with **EV ≥ +70 %** is pushed once (again only if its price improves);

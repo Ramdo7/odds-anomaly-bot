@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from ..models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
+from ..models import (CARDS, CORNERS, SAVES, FOULS_COMMITTED, FOULS_WON, MATCH, OVER, PLAYER, SHOTS,
                       SHOTS_ON_TARGET, TACKLES, TEAM, Event, Quote)
 from ..names import pick_team
 from .base import Source, parse_over_under, parse_plus
@@ -16,8 +16,9 @@ from .base import Source, parse_over_under, parse_plus
 BASE = "https://m.apuestas.codere.es/NavigationService"
 CATEGORIES = {"JUGADORES", "TIROS", "ESTADÍSTICAS", "CORNERS", "TARJETAS"}
 
-_PLAYER = re.compile(r"^(\d+)\+ (Faltas Recibidas|Faltas Cometidas|Entradas|Tiros a Puerta|Tiros)$")
+_PLAYER = re.compile(r"^(\d+)\+ (Faltas Recibidas|Faltas Cometidas|Entradas|Tiros a Puerta|Tiros|Paradas del Portero)$")
 _PLAYER_STAT = {
+    "Paradas del Portero": SAVES,
     "Faltas Recibidas": FOULS_WON, "Faltas Cometidas": FOULS_COMMITTED,
     "Entradas": TACKLES, "Tiros": SHOTS, "Tiros a Puerta": SHOTS_ON_TARGET,
 }

@@ -15,8 +15,9 @@ from .models import MATCH, PLAYER, STAT_LABELS_ES, UNDER
 log = logging.getLogger(__name__)
 MADRID = ZoneInfo("Europe/Madrid")
 
-SOURCE_NAMES = {"codere": "Codere", "paf": "Paf", "winamax": "Winamax", "bwin": "bwin"}
-GROUP_NAMES = {"codere": "Codere/Sportium", "kambi": "Paf", "winamax": "Winamax", "bwin": "bwin"}
+SOURCE_NAMES = {"codere": "Codere", "paf": "Paf", "winamax": "Winamax", "bwin": "bwin", "888sport": "888sport"}
+GROUP_NAMES = {"codere": "Codere/Sportium", "kambi": "Paf", "winamax": "Winamax", "bwin": "bwin",
+               "888sport": "888sport"}
 
 
 def selection_text(a: Alert) -> str:

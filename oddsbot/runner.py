@@ -19,13 +19,14 @@ from .notify import Telegram, format_alert, format_streak_alert
 from .sources.base import Source
 from .sources.bwin import Bwin, BwinMissingKey
 from .sources.codere import Codere
+from .sources.e888 import E888
 from .sources.paf import Paf
 from .sources.winamax import Winamax
 from .storage import Store
 
 log = logging.getLogger(__name__)
 
-SOURCE_CLASSES = {"codere": Codere, "paf": Paf, "winamax": Winamax, "bwin": Bwin}
+SOURCE_CLASSES = {"codere": Codere, "paf": Paf, "winamax": Winamax, "bwin": Bwin, "888sport": E888}
 
 
 def build_sources(client: AsyncSession, cfg: dict) -> list[Source]:
