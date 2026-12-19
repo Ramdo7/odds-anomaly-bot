@@ -35,7 +35,7 @@ sources:
   paf: true
   winamax: true
   bwin: true       # needs BWIN_ACCESS_ID in .env
-  888sport: true
+  888sport: false
 
 thresholds:
   value_ev: 0.12          # "VALOR": +12 % against EVERY other source (2+ of them)

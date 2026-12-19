@@ -1,6 +1,8 @@
 """888sport (888sport.es) — Spectate JSON API.
 
-The API needs the cookies the website sets, so the session visits www.888sport.es first.
+The API answers 406 unless the cookie `spectate_client_ver` is present. The website sets it
+from an inline script (document.cookie = "spectate_client_ver=3.5; ..."), so the bot reads the
+version from the page HTML and sets the same cookie.
 Market names are in English and stable; "Over N" always means more than N (N+1 or more):
 888's "Over 2 Shots On Target" at 2.63 matched Codere's "3+ tiros a puerta" at 2.65.
 """
@@ -22,6 +24,8 @@ _TEAM_SHOTS = re.compile(r"^(Home|Away) Total Match Shots( On Target)?$")
 _MATCH_SHOTS = re.compile(r"^Total Match Shots( On Target)?$")
 _TEAM_CORNERS = re.compile(r"^(Home|Away) Team Corners Over/Under$")
 _NUMBER = re.compile(r"(\d+(?:[.,]\d+)?)")
+_CLIENT_VER = re.compile(r"spectate_client_ver=([\d.]+)")
+DEFAULT_CLIENT_VER = "3.5"
 
 
 def _flatten(node, out: list) -> list:
@@ -116,6 +120,9 @@ class E888(Source):
     async def _cookies(self) -> None:
         r = await self.client.get(SITE)
         r.raise_for_status()
+        m = _CLIENT_VER.search(r.text)
+        version = m.group(1) if m else DEFAULT_CLIENT_VER
+        self.client.cookies.set("spectate_client_ver", version, domain=".888sport.es", path="/")
 
     async def list_events(self, league: dict) -> list[Event]:
         path = league.get("e888")
