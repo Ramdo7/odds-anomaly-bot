@@ -9,7 +9,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY oddsbot ./oddsbot
 COPY config.yaml .
 
-RUN useradd -m bot && mkdir -p /app/data && chown -R bot /app
+# fixed UID so the host folder ./data can be given to it: chown -R 1000:1000 data
+RUN useradd -m -u 1000 bot && mkdir -p /app/data && chown -R bot /app
 USER bot
 
 CMD ["python", "-m", "oddsbot", "run"]

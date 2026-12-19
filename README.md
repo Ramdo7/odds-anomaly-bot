@@ -53,6 +53,7 @@ python -m oddsbot report      # closing-line value (CLV) of past alerts
 ### Docker (VPS)
 
 ```bash
+mkdir -p data && chown -R 1000:1000 data   # the container runs as UID 1000
 docker compose up -d --build
 docker compose logs -f
 ```
