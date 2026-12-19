@@ -139,7 +139,8 @@ async def cmd_check(cfg: dict) -> None:
             h = History(client, ":memory:", cfg.get("streaks") or {})
             ids = await h.season_event_ids(current_season())
             info = None
-            for event_id in ids[:15]:
+            # ESPN does not sort the season list by date: probe from both ends until a played match
+            for event_id in [x for pair in zip(ids, reversed(ids)) for x in pair][:120]:
                 data = await h.summary(event_id)
                 info = parse_summary(data) if data else None
                 if info and info["completed"]:
