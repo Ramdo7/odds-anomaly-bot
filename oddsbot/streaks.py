@@ -14,12 +14,12 @@ from zoneinfo import ZoneInfo
 
 from .history import Snapshot
 from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, OVER, PLAYER, SHOTS,
-                     SHOTS_ON_TARGET, TACKLES, TEAM, Quote)
+                     SHOTS_ON_TARGET, TEAM, Quote)
 from .names import same_player, team_similarity
 
 MADRID = ZoneInfo("Europe/Madrid")
 TEAM_STATS = {SHOTS, SHOTS_ON_TARGET, CORNERS, CARDS}
-PLAYER_STATS = {SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED, TACKLES}
+PLAYER_STATS = {SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED}   # ESPN has no player tackles
 
 
 @dataclass
@@ -147,7 +147,8 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
             values = [r[q.stat] for r in snap.team_series.get(sid, []) if r.get(q.stat) is not None][:st.window]
             display = ev.home if q.subject == "home" else ev.away
         else:
-            rows = [r for r in snap.player_rows.get(sid, []) if r["minutes"] >= st.player_min_minutes]
+            rows = [r for r in snap.player_rows.get(sid, [])
+                    if r["minutes"] >= st.player_min_minutes and r.get(q.stat) is not None]
             values = [r[q.stat] for r in rows[:st.window]]
             display = snap.player_names.get(sid, q.subject)
 

@@ -4,7 +4,7 @@
   python -m oddsbot once       # one cycle, print alerts instead of sending (dry run)
   python -m oddsbot check      # can this machine reach every bookmaker?
   python -m oddsbot report     # closing-line value of past alerts
-  python -m oddsbot sync       # download LaLiga history from SofaScore (first time: a few minutes)
+  python -m oddsbot sync       # download LaLiga history from ESPN (first time: a few minutes)
   python -m oddsbot rachas     # streak picks of today and tomorrow, printed (nothing sent)
 """
 from __future__ import annotations
@@ -135,14 +135,21 @@ async def cmd_once(cfg: dict, show: int = 15) -> None:
 async def cmd_check(cfg: dict) -> None:
     async with make_client() as client:
         try:
+            from .history import current_season, parse_summary
             h = History(client, ":memory:", cfg.get("streaks") or {})
-            seasons = (await h._get(f"/unique-tournament/{h.tournament}/seasons") or {}).get("seasons", [])
-            evs = await h.finished_events(seasons[0]["id"], stop_at_known=True) if seasons else []
-            ok = bool(evs) and await h._get(f"/event/{evs[-1]['id']}/statistics")
-            print(f"{'sofascore':8s} {'OK ' if ok else 'FAIL'} {seasons[0]['name'] if seasons else ''}, "
-                  f"{len(evs)} finished matches listed")
+            ids = await h.season_event_ids(current_season())
+            info = None
+            for event_id in ids[:15]:
+                data = await h.summary(event_id)
+                info = parse_summary(data) if data else None
+                if info and info["completed"]:
+                    break
+            ok = bool(info and info["completed"] and info["teams"] and info["players"])
+            print(f"{'espn':8s} {'OK ' if ok else 'FAIL'} {len(ids)} matches this season"
+                  + (f", e.g. {info['home_name']} - {info['away_name']}: {len(info['players'])} players"
+                     if ok else ""))
         except Exception as e:
-            print(f"{'sofascore':8s} FAIL {e!r}")
+            print(f"{'espn':8s} FAIL {e!r}")
         for src in build_sources(client, cfg):
             try:
                 evs = []

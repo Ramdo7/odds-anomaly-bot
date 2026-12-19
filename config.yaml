@@ -24,8 +24,8 @@ streaks:
   max_odds: 15.0
   list_min_ev: 0.10         # /rachas shows events with EV >= +10 %
   alert_min_ev: 0.70        # pushed automatically when EV >= +70 %
-  history_seasons: 2        # current + previous season from SofaScore
-  sofascore_tournament: 8   # LaLiga
+  history_seasons: 2        # current + previous season from ESPN
+  espn_league: esp.1        # LaLiga
   sync_minutes: 30
 history_db: data/history.sqlite
 

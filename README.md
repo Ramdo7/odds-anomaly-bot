@@ -62,12 +62,12 @@ Alert history lives in `./data/oddsbot.sqlite`.
 
 ## Streaks (`/rachas`)
 
-Besides price anomalies, the bot builds a LaLiga history from SofaScore (current and previous
-season, cached in `data/history.sqlite`) and, for every over line the bookmakers offer, counts
+Besides price anomalies, the bot builds a LaLiga history from ESPN's public API (current and
+previous season, cached in `data/history.sqlite`; SofaScore blocks data-centre IPs) and, for every over line the bookmakers offer, counts
 how often the event happened in the last 20 matches:
 
 * Team: shots, shots on target, corners, cards. Player: shots, shots on target, fouls won,
-  fouls committed, tackles (only matches where he played 60+ minutes).
+  fouls committed (only matches where he played 60+ minutes; ESPN has no player tackles).
 * Estimated probability `p = (hits + 2) / (n + 4)` (17/20 → 19/24 → estimated odds 1.26),
   compared with the best price across bookmakers: `EV = best_odds × p − 1`.
 * Telegram: every pick with **EV ≥ +70 %** is pushed once (again only if its price improves);

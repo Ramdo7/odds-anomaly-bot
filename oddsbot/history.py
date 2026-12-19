@@ -1,40 +1,41 @@
-"""LaLiga match history from SofaScore, cached in SQLite.
+"""LaLiga match history from ESPN's public API, cached in SQLite.
 
-Only finished matches are stored, each one downloaded once. The first sync backfills the
-current and previous season (~550 matches, a few minutes); later syncs only fetch the
-matches played since.
+SofaScore blocks data-centre IPs, ESPN does not; their numbers agree (33 of 34 players
+identical in Barcelona - Real Sociedad, 19/12/2026). ESPN has no per-player tackles.
+
+* Season fixture list: sports.core.api.espn.com/.../leagues/esp.1/seasons/<year>/types/1/events
+* One match:           site.api.espn.com/.../soccer/esp.1/summary?event=<id>
+
+Each finished match is downloaded once; matches not played yet are remembered with their
+date and only asked for again after kick-off.
 
 Team stats  : shots, shots on target, corners, cards (yellow + red)
-Player stats: minutes, shots, shots on target, fouls won, fouls committed, tackles
+Player stats: minutes, shots, shots on target, fouls won, fouls committed
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SHOTS, SHOTS_ON_TARGET, TACKLES
+from .models import CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SHOTS, SHOTS_ON_TARGET
 
 log = logging.getLogger(__name__)
 
-API = "https://www.sofascore.com/api/v1"
+CORE = "https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league}/seasons/{year}/types/1/events"
+SITE = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/summary"
 
-TEAM_KEYS = {              # SofaScore statistics key -> our stat
-    "totalShotsOnGoal": SHOTS,       # despite the name, this is total shots
-    "shotsOnGoal": SHOTS_ON_TARGET,
-    "cornerKicks": CORNERS,
-}
-PLAYER_KEYS = {
-    "totalShots": SHOTS,
-    "onTargetScoringAttempt": SHOTS_ON_TARGET,
-    "wasFouled": FOULS_WON,
-    "fouls": FOULS_COMMITTED,
-    "totalTackle": TACKLES,
-}
+TEAM_KEYS = {"totalShots": SHOTS, "shotsOnTarget": SHOTS_ON_TARGET, "wonCorners": CORNERS}
+PLAYER_KEYS = {"totalShots": SHOTS, "shotsOnTarget": SHOTS_ON_TARGET,
+               "foulsSuffered": FOULS_WON, "foulsCommitted": FOULS_COMMITTED}
+_EVENT_ID = re.compile(r"/events/(\d+)")
+_MINUTE = re.compile(r"(\d+)")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hist_matches (
@@ -51,53 +52,69 @@ CREATE TABLE IF NOT EXISTS hist_player (
     shots INTEGER, shots_on_target INTEGER, fouls_won INTEGER, fouls_committed INTEGER, tackles INTEGER,
     PRIMARY KEY (event_id, player_id)
 );
+CREATE TABLE IF NOT EXISTS hist_pending (event_id INTEGER PRIMARY KEY, season_id INTEGER, ts INTEGER);
 CREATE TABLE IF NOT EXISTS hist_meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
-def parse_team_stats(stats: dict) -> tuple[dict, dict] | None:
-    """Return (home, away) dicts of our team stats, or None if the match has no stats."""
-    periods = stats.get("statistics") or []
-    full = next((p for p in periods if p.get("period") == "ALL"), None)
-    if not full:
-        return None
-    home, away = {}, {}
-    yellow, red = [0, 0], [0, 0]
-    for group in full.get("groups", []):
-        for item in group.get("statisticsItems", []):
-            key = item.get("key")
-            hv, av = item.get("homeValue"), item.get("awayValue")
-            if key in TEAM_KEYS and hv is not None and av is not None:
-                home[TEAM_KEYS[key]], away[TEAM_KEYS[key]] = int(hv), int(av)
-            elif key == "yellowCards" and hv is not None:
-                yellow = [int(hv), int(av or 0)]
-            elif key == "redCards" and hv is not None:
-                red = [int(hv), int(av or 0)]
-    if SHOTS not in home:
-        return None
-    # a missing card item means none were shown
-    home[CARDS], away[CARDS] = yellow[0] + red[0], yellow[1] + red[1]
-    return home, away
+def _num(value) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
 
 
-def parse_lineups(lineups: dict, home_id: int, away_id: int) -> list[dict]:
-    """Players who actually played, with our stats (missing counters mean zero)."""
-    rows = []
-    for side, team_id in (("home", home_id), ("away", away_id)):
-        for p in (lineups.get(side) or {}).get("players", []):
-            st = p.get("statistics") or {}
-            minutes = st.get("minutesPlayed")
-            if not minutes:
+def _minute(play: dict) -> int | None:
+    m = _MINUTE.search(((play or {}).get("clock") or {}).get("displayValue", ""))
+    return int(m.group(1)) if m else None
+
+
+def player_minutes(p: dict, full: int = 90) -> int:
+    """Minutes played, from the starter flag and substitution minutes ("56'", "90'+3'")."""
+    subs = [_minute(x) for x in p.get("plays") or [] if x.get("substitution")]
+    subs = sorted(m for m in subs if m is not None)
+    if p.get("starter"):
+        return min(subs[0], full) if p.get("subbedOut") and subs else full
+    if p.get("subbedIn") and subs:
+        start = subs[0]
+        end = subs[1] if p.get("subbedOut") and len(subs) > 1 else full
+        return max(0, min(end, full) - min(start, full))
+    return 0
+
+
+def parse_summary(data: dict) -> dict | None:
+    """One ESPN match summary -> match info + team rows + player rows (None if unusable)."""
+    comp = ((data.get("header") or {}).get("competitions") or [{}])[0]
+    status = (comp.get("status") or {}).get("type") or {}
+    teams = {c.get("homeAway"): c for c in comp.get("competitors", [])}
+    if "home" not in teams or "away" not in teams or not comp.get("date"):
+        return None
+    ts = int(datetime.fromisoformat(comp["date"].replace("Z", "+00:00")).timestamp())
+    info = {"ts": ts, "completed": bool(status.get("completed")),
+            "home_id": _num(teams["home"].get("id")), "home_name": teams["home"]["team"]["displayName"],
+            "away_id": _num(teams["away"].get("id")), "away_name": teams["away"]["team"]["displayName"],
+            "teams": {}, "players": []}
+    if not info["completed"]:
+        return info
+    for t in (data.get("boxscore") or {}).get("teams", []):
+        stats = {s.get("name"): s.get("displayValue") for s in t.get("statistics") or []}
+        if "totalShots" not in stats:
+            continue
+        row = {stat: _num(stats.get(key)) for key, stat in TEAM_KEYS.items()}
+        row[CARDS] = _num(stats.get("yellowCards")) + _num(stats.get("redCards"))
+        info["teams"][_num(t["team"]["id"])] = row
+    for roster in data.get("rosters") or []:
+        team_id = _num((roster.get("team") or {}).get("id"))
+        for p in roster.get("roster") or []:
+            minutes = player_minutes(p)
+            if minutes <= 0:
                 continue
-            row = {"player_id": p["player"]["id"], "name": p["player"].get("name", ""),
-                   "team_id": team_id, "minutes": int(minutes)}
-            for key, stat in PLAYER_KEYS.items():
-                row[stat] = int(st.get(key) or 0)
-            if "totalShots" not in st:   # older matches: rebuild from the parts
-                row[SHOTS] = sum(int(st.get(k) or 0) for k in
-                                 ("onTargetScoringAttempt", "shotOffTarget", "blockedScoringAttempt"))
-            rows.append(row)
-    return rows
+            st = {s.get("name"): s.get("value") for s in p.get("stats") or []}
+            row = {"player_id": _num(p["athlete"]["id"]), "name": p["athlete"].get("displayName", ""),
+                   "team_id": team_id, "minutes": minutes}
+            row.update({stat: _num(st.get(key)) for key, stat in PLAYER_KEYS.items()})
+            info["players"].append(row)
+    return info
 
 
 @dataclass
@@ -110,23 +127,30 @@ class Snapshot:
     team_players: dict = field(default_factory=lambda: defaultdict(set))  # team_id -> {player_id}
 
 
+def current_season(now: datetime | None = None) -> int:
+    """ESPN names a season by the year it starts (2026 = 2026/27)."""
+    now = now or datetime.now(timezone.utc)
+    return now.year if now.month >= 7 else now.year - 1
+
+
 class History:
     def __init__(self, client, db_path: str, settings: dict):
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.client = client
         self.db = sqlite3.connect(db_path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        self.tournament = settings.get("sofascore_tournament", 8)
+        self.league = settings.get("espn_league", "esp.1")
         self.n_seasons = settings.get("history_seasons", 2)
         self.sync_every = settings.get("sync_minutes", 30) * 60
-        self._sem = asyncio.Semaphore(3)
+        self._sem = asyncio.Semaphore(4)
 
     # ---------------------------------------------------------------- download
-    async def _get(self, path: str) -> dict | None:
+    async def _get(self, url: str, params: dict | None = None) -> dict | None:
         async with self._sem:
-            r = await self.client.get(API + path, headers={"Referer": "https://www.sofascore.com/"})
-            await asyncio.sleep(0.15)
+            r = await self.client.get(url, params=params)
+            await asyncio.sleep(0.1)
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -140,70 +164,71 @@ class History:
         self.db.execute("INSERT OR REPLACE INTO hist_meta VALUES (?, ?)", (key, str(value)))
         self.db.commit()
 
-    def known_events(self) -> set:
-        return {r[0] for r in self.db.execute("SELECT event_id FROM hist_matches")}
+    async def season_event_ids(self, year: int) -> list[int]:
+        data = await self._get(CORE.format(league=self.league, year=year), {"limit": 1000})
+        ids = []
+        for item in (data or {}).get("items", []):
+            m = _EVENT_ID.search(item.get("$ref", ""))
+            if m:
+                ids.append(int(m.group(1)))
+        return ids
 
-    async def finished_events(self, season_id: int, stop_at_known: bool) -> list[dict]:
-        """Finished league matches of a season, newest pages first."""
-        known, out, page = self.known_events(), [], 0
-        while True:
-            data = await self._get(f"/unique-tournament/{self.tournament}/season/{season_id}/events/last/{page}")
-            if not data:
-                break
-            events = [e for e in data.get("events", [])
-                      if (e.get("status") or {}).get("type") == "finished"]
-            new = [e for e in events if e["id"] not in known]
-            out.extend(new)
-            if not data.get("hasNextPage") or (stop_at_known and events and not new):
-                break
-            page += 1
-        return out
+    async def summary(self, event_id: int) -> dict | None:
+        return await self._get(SITE.format(league=self.league), {"event": event_id})
 
-    async def _store_event(self, season_id: int, e: dict) -> bool:
-        home_id, away_id = e["homeTeam"]["id"], e["awayTeam"]["id"]
-        stats = await self._get(f"/event/{e['id']}/statistics")
-        lineups = await self._get(f"/event/{e['id']}/lineups")
-        teams = parse_team_stats(stats) if stats else None
-        players = parse_lineups(lineups, home_id, away_id) if lineups else []
-        ts = e.get("startTimestamp", 0)
+    def _todo(self, ids: list[int], now: float) -> list[int]:
+        done = {r[0] for r in self.db.execute("SELECT event_id FROM hist_matches")}
+        waiting = {r[0]: r[1] for r in self.db.execute("SELECT event_id, ts FROM hist_pending")}
+        # ask again for a pending match 3 hours after its kick-off
+        return [i for i in ids if i not in done and (i not in waiting or waiting[i] + 3 * 3600 < now)]
+
+    def _store(self, season: int, event_id: int, info: dict) -> bool:
         cur = self.db.cursor()
+        if not info["completed"]:
+            cur.execute("INSERT OR REPLACE INTO hist_pending VALUES (?,?,?)", (event_id, season, info["ts"]))
+            self.db.commit()
+            return False
+        cur.execute("DELETE FROM hist_pending WHERE event_id=?", (event_id,))
+        ok = len(info["teams"]) == 2
         cur.execute("INSERT OR REPLACE INTO hist_matches VALUES (?,?,?,?,?,?,?,?)",
-                    (e["id"], season_id, ts, home_id, e["homeTeam"]["name"], away_id,
-                     e["awayTeam"]["name"], int(teams is not None)))
-        if teams:
-            for team_id, t in ((home_id, teams[0]), (away_id, teams[1])):
-                cur.execute("INSERT OR REPLACE INTO hist_team VALUES (?,?,?,?,?,?,?)",
-                            (e["id"], team_id, ts, t.get(SHOTS), t.get(SHOTS_ON_TARGET),
-                             t.get(CORNERS), t.get(CARDS)))
-        for p in players:
+                    (event_id, season, info["ts"], info["home_id"], info["home_name"],
+                     info["away_id"], info["away_name"], int(ok)))
+        for team_id, t in info["teams"].items():
+            cur.execute("INSERT OR REPLACE INTO hist_team VALUES (?,?,?,?,?,?,?)",
+                        (event_id, team_id, info["ts"], t[SHOTS], t[SHOTS_ON_TARGET], t[CORNERS], t[CARDS]))
+        for p in info["players"]:
             cur.execute("INSERT OR REPLACE INTO hist_player VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (e["id"], p["player_id"], p["team_id"], ts, p["name"], p["minutes"],
-                         p[SHOTS], p[SHOTS_ON_TARGET], p[FOULS_WON], p[FOULS_COMMITTED], p[TACKLES]))
+                        (event_id, p["player_id"], p["team_id"], info["ts"], p["name"], p["minutes"],
+                         p[SHOTS], p[SHOTS_ON_TARGET], p[FOULS_WON], p[FOULS_COMMITTED], None))
         self.db.commit()
-        return teams is not None
+        return True
+
+    async def _fetch_and_store(self, season: int, event_id: int) -> bool:
+        try:
+            data = await self.summary(event_id)
+            info = parse_summary(data) if data else None
+            return bool(info) and self._store(season, event_id, info)
+        except Exception as exc:          # retried on the next sync
+            log.warning("history: event %s failed: %r", event_id, exc)
+            return False
 
     async def sync(self, force: bool = False) -> int:
-        """Download new finished matches. Returns how many were added."""
-        last = float(self._meta("last_sync", 0))
-        if not force and time.time() - last < self.sync_every:
+        """Download newly finished matches. Returns how many were added."""
+        now = time.time()
+        if not force and now - float(self._meta("last_sync", 0)) < self.sync_every:
             return 0
-        seasons = (await self._get(f"/unique-tournament/{self.tournament}/seasons") or {}).get("seasons", [])
+        first = current_season()
         added = 0
-        for i, season in enumerate(seasons[:self.n_seasons]):
-            sid = season["id"]
-            complete = self._meta(f"season_complete:{sid}") == "1"
-            if i > 0 and complete:
-                continue                    # past season already fully downloaded
-            events = await self.finished_events(sid, stop_at_known=(i == 0))
-            for e in events:
-                try:
-                    await self._store_event(sid, e)
-                    added += 1
-                except Exception as exc:     # keep going; it will be retried next sync
-                    log.warning("history: event %s failed: %r", e.get("id"), exc)
-            if i > 0:
-                self._set_meta(f"season_complete:{sid}", 1)
-        self._set_meta("last_sync", time.time())
+        for year in range(first, first - self.n_seasons, -1):
+            if year != first and self._meta(f"season_complete:{year}") == "1":
+                continue
+            todo = self._todo(await self.season_event_ids(year), now)
+            results = await asyncio.gather(*(self._fetch_and_store(year, i) for i in todo))
+            added += sum(results)
+            pending = self.db.execute("SELECT COUNT(*) FROM hist_pending WHERE season_id=?", (year,)).fetchone()[0]
+            if year != first and all(results) and pending == 0:
+                self._set_meta(f"season_complete:{year}", 1)
+        self._set_meta("last_sync", now)
         if added:
             log.info("history: %d new matches stored", added)
         return added

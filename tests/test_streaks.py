@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-from oddsbot.history import History, parse_lineups, parse_team_stats
+from oddsbot.history import History, current_season, parse_summary, player_minutes
 from oddsbot.models import (CARDS, CORNERS, FOULS_WON, OVER, PLAYER, SHOTS, TEAM, Event, Quote)
 from oddsbot.names import same_player
 from oddsbot.notify import format_streak_alert, format_streak_list
@@ -11,34 +11,55 @@ from oddsbot.streaks import StreakSettings, compute, count, todays
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
 KICKOFF = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)   # 21:00 Madrid
 
-# ---------------------------------------------------------------- SofaScore parsing
-STATS = {"statistics": [{"period": "ALL", "groups": [
-    {"statisticsItems": [
-        {"key": "totalShotsOnGoal", "homeValue": 20, "awayValue": 11},
-        {"key": "shotsOnGoal", "homeValue": 7, "awayValue": 4},
-        {"key": "cornerKicks", "homeValue": 6, "awayValue": 4},
-        {"key": "yellowCards", "homeValue": 0, "awayValue": 1},
-        {"key": "redCards", "homeValue": 1, "awayValue": 0}]}]}]}
+# ---------------------------------------------------------------- ESPN parsing
+def summary(event_id=401882762, completed=True, date="2026-12-19T20:00Z"):
+    """Trimmed ESPN summary, same shape as the real Barcelona - Real Sociedad (19/12/2026)."""
+    def stats(shots, sot, corners, yellow, red):
+        return [{"name": "totalShots", "displayValue": str(shots)}, {"name": "shotsOnTarget", "displayValue": str(sot)},
+                {"name": "wonCorners", "displayValue": str(corners)}, {"name": "yellowCards", "displayValue": str(yellow)},
+                {"name": "redCards", "displayValue": str(red)}, {"name": "possessionPct", "displayValue": "61.3"}]
 
-LINEUPS = {"home": {"players": [
-    {"player": {"id": 1, "name": "Jules Koundé"}, "statistics": {
-        "minutesPlayed": 90, "totalShots": 0, "onTargetScoringAttempt": 0, "wasFouled": 0,
-        "fouls": 2, "totalTackle": 1}},
-    {"player": {"id": 2, "name": "Unused Sub"}, "statistics": {}}]},
-    "away": {"players": [
-        {"player": {"id": 3, "name": "Mikel Oyarzabal"}, "statistics": {
-            "minutesPlayed": 64, "onTargetScoringAttempt": 1, "shotOffTarget": 2, "wasFouled": 3}}]}}
+    def player(pid, name, starter, sub_in=False, sub_out=False, minutes=(), **st):
+        return {"athlete": {"id": str(pid), "displayName": name}, "starter": starter, "subbedIn": sub_in,
+                "subbedOut": sub_out, "plays": [{"substitution": True, "clock": {"displayValue": m}} for m in minutes],
+                "stats": [{"name": k, "value": v} for k, v in st.items()]}
+
+    return {
+        "header": {"competitions": [{"date": date, "status": {"type": {"completed": completed}}, "competitors": [
+            {"homeAway": "home", "id": "83", "team": {"displayName": "Barcelona"}},
+            {"homeAway": "away", "id": "89", "team": {"displayName": "Real Sociedad"}}]}]},
+        "boxscore": {"teams": [{"team": {"id": "83"}, "statistics": stats(20, 7, 6, 0, 1)},
+                               {"team": {"id": "89"}, "statistics": stats(11, 4, 4, 1, 0)}]} if completed else {},
+        "rosters": [] if not completed else [
+            {"team": {"id": "83"}, "roster": [
+                player(1, "Jules Koundé", True, foulsCommitted=2, totalShots=0, shotsOnTarget=0, foulsSuffered=0),
+                player(2, "Unused Sub", False)]},
+            {"team": {"id": "89"}, "roster": [
+                player(3, "Mikel Oyarzabal", True, sub_out=True, minutes=["64'"], foulsSuffered=3, totalShots=3,
+                       shotsOnTarget=1, foulsCommitted=0),
+                player(4, "Orri Óskarsson", False, sub_in=True, minutes=["56'"], totalShots=1)]}]}
 
 
-def test_parse_team_stats_and_lineups():
-    home, away = parse_team_stats(STATS)
-    assert (home[SHOTS], away[SHOTS], home[CORNERS], home[CARDS], away[CARDS]) == (20, 11, 6, 1, 1)
-    rows = parse_lineups(LINEUPS, 2817, 2824)
-    assert [r["player_id"] for r in rows] == [1, 3]            # the unused sub is skipped
-    oyarzabal = rows[1]
-    assert oyarzabal["team_id"] == 2824 and oyarzabal[FOULS_WON] == 3
-    assert oyarzabal[SHOTS] == 3                              # rebuilt from on/off target
-    assert parse_team_stats({"statistics": []}) is None
+def test_parse_summary_and_minutes():
+    info = parse_summary(summary())
+    assert info["completed"] and (info["home_id"], info["away_id"]) == (83, 89)
+    assert info["teams"][83] == {SHOTS: 20, "shots_on_target": 7, CORNERS: 6, CARDS: 1}
+    assert info["teams"][89][CARDS] == 1
+    by_name = {p["name"]: p for p in info["players"]}
+    assert "Unused Sub" not in by_name                         # did not play
+    assert by_name["Jules Koundé"]["minutes"] == 90
+    assert by_name["Mikel Oyarzabal"]["minutes"] == 64 and by_name["Mikel Oyarzabal"][FOULS_WON] == 3
+    assert by_name["Orri Óskarsson"]["minutes"] == 34 and by_name["Orri Óskarsson"]["team_id"] == 89
+    future = parse_summary(summary(completed=False, date="2027-05-01T19:00Z"))
+    assert future["completed"] is False and future["teams"] == {}
+
+
+def test_player_minutes_edge_cases():
+    sub = {"starter": False, "subbedIn": True, "subbedOut": True,
+           "plays": [{"substitution": True, "clock": {"displayValue": "46'"}},
+                     {"substitution": True, "clock": {"displayValue": "90'+3'"}}]}
+    assert player_minutes(sub) == 44
+    assert player_minutes({"starter": False, "subbedIn": False}) == 0
 
 
 class FakeResp:
@@ -52,41 +73,35 @@ class FakeResp:
         pass
 
 
-class FakeSofa:
-    """Two seasons with one finished match each."""
+class FakeESPN:
+    """Current season: one finished match and one in the future. Previous season: one match."""
 
     def __init__(self):
         self.calls = []
 
-    async def get(self, url, **kw):
-        path = url.split("/api/v1")[1]
-        self.calls.append(path)
-        if path.endswith("/seasons"):
-            return FakeResp({"seasons": [{"id": 2, "name": "LaLiga 26/27"}, {"id": 1, "name": "LaLiga 25/26"}]})
-        if "/events/last/" in path:
-            sid = int(path.split("/season/")[1].split("/")[0])
-            ev = {"id": 100 + sid, "status": {"type": "finished"}, "startTimestamp": 1_700_000_000 + sid,
-                  "homeTeam": {"id": 2817, "name": "FC Barcelona"}, "awayTeam": {"id": 2824, "name": "Real Sociedad"}}
-            return FakeResp({"events": [ev, {**ev, "id": 999, "status": {"type": "notstarted"}}],
-                             "hasNextPage": False})
-        if path.endswith("/statistics"):
-            return FakeResp(STATS)
-        if path.endswith("/lineups"):
-            return FakeResp(LINEUPS)
-        return FakeResp(None, 404)
+    async def get(self, url, params=None, **kw):
+        if "/seasons/" in url:
+            year = int(url.split("/seasons/")[1].split("/")[0])
+            ids = [101, 102] if year == current_season() else [201]
+            return FakeResp({"items": [{"$ref": f"http://x/events/{i}?lang=en"} for i in ids]})
+        event = params["event"]
+        self.calls.append(event)
+        if event == 102:
+            return FakeResp(summary(102, completed=False, date="2099-01-01T20:00Z"))
+        return FakeResp(summary(event))
 
 
 def test_history_sync_is_incremental(tmp_path):
-    client = FakeSofa()
+    client = FakeESPN()
     h = History(client, str(tmp_path / "h.sqlite"), {"sync_minutes": 0})
-    assert asyncio.run(h.sync(force=True)) == 2
-    assert h.counts() == {"matches": 2, "with_stats": 2, "player_rows": 4}
-    n_calls = len(client.calls)
-    assert asyncio.run(h.sync(force=True)) == 0               # nothing new, past season skipped
-    assert not any("/statistics" in c for c in client.calls[n_calls:])
+    assert asyncio.run(h.sync(force=True)) == 2               # 101 and 201; 102 not played yet
+    assert h.counts() == {"matches": 2, "with_stats": 2, "player_rows": 6}
+    client.calls.clear()
+    assert asyncio.run(h.sync(force=True)) == 0
+    assert client.calls == []          # nothing re-downloaded: 102 waits for kick-off, 201's season is complete
     snap = h.snapshot()
-    assert snap.team_names[2824] == "Real Sociedad"
-    assert len(snap.team_series[2824]) == 2 and 3 in snap.team_players[2824]
+    assert snap.team_names[89] == "Real Sociedad"
+    assert len(snap.team_series[89]) == 2 and 3 in snap.team_players[89]
 
 
 # ---------------------------------------------------------------- streak maths
