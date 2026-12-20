@@ -165,6 +165,7 @@ def test_picks_are_tracked_and_settled(league, tmp_path):
     assert s[("push", "all")]["profit"] == pytest.approx(1.0)
     text = format_balance(s, 0.10, 0.70)
     assert "2 liquidados" in text and "1 aciertos (50%)" in text and "anulados (no jugó): 1" in text
+    assert "Cuota est 1,60-2,00: 2 liquidados" in text                # p = 0.5 -> estimated odds 2.00
     assert "Aún no hay" in format_balance({}, 0.1, 0.7)
 
 
@@ -230,3 +231,40 @@ def test_cycle_pushes_tracks_and_answers_balance(league, tmp_path, monkeypatch):
     assert len(tg.sent) == 1                                     # not pushed twice
     answer = asyncio.run(command_handler(cfg, state, store)("/balance"))[0]
     assert "Balance de picks" in answer and "Pendientes: 1" in answer
+
+    # same pick, but alerts limited to estimated odds that it does not meet: listed, not pushed
+    strict = {**cfg, "streaks": {**cfg["streaks"], "alert_max_est_odds": 1.0}}
+    store2, tg2 = Store(str(tmp_path / "bot2.sqlite")), FakeTelegram()
+    asyncio.run(runner.run_cycle(None, strict, store2, tg2, history=FakeHistory(snap), state=state))
+    assert tg2.sent == [] and ("push", "all") not in store2.picks_summary()
+
+
+def test_goalkeeper_is_not_pulled_toward_an_average_player(league):
+    import copy
+    snap, _ = league
+    snap = copy.deepcopy(snap)
+    gk = 1999
+    for eid, m in snap.matches.items():
+        if m["home_id"] == 1 or m["away_id"] == 1:
+            row = {"event_id": eid, "player_id": gk, "team_id": 1, "ts": m["ts"], "name": "Unai Simón",
+                   "minutes": 90, SHOTS: 0, "shots_on_target": 0, FOULS_WON: 0, FOULS_COMMITTED: 0}
+            snap.player_rows[gk].insert(0, row)
+    snap.player_rows[gk].sort(key=lambda r: -r["ts"])
+    tm = TeamModel(snap)
+    pm = PlayerModel(snap, tm)
+    assert pm.prob(FOULS_COMMITTED, gk, 1, 2, True, 1) < 0.04       # was ~15 % with a league-average prior
+    busy = max(snap.team_players[1], key=lambda p: sum(r[FOULS_COMMITTED] for r in snap.player_rows[p]))
+    assert pm.prob(FOULS_COMMITTED, busy, 1, 2, True, 1) > 0.5
+
+
+def test_backtest_reports_rare_events(league):
+    snap, _ = league
+    text = backtest.format_report(backtest.run(snap, StreakSettings(player_min_games=10), warmup_days=60))
+    assert "Sucesos raros" in text
+
+
+def test_max_estimated_odds(league):
+    snap, _ = league
+    quotes = [quote("codere", "Athletic Club", "Real Betis", TEAM, "away", SHOTS, line, 9.0) for line in (6.5, 17.5)]
+    picks = compute(quotes, snap, StreakSettings(min_games=5, max_odds=10, max_est_odds=2.0, best_line_only=False), NOW)
+    assert picks and all(p.est_odds <= 2.0 for p in picks) and {p.line for p in picks} == {6.5}

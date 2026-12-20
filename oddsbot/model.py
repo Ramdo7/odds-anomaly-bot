@@ -183,6 +183,10 @@ class PlayerModel:
             for r in rows:
                 if r["minutes"] < self.ms.player_min_minutes or (as_of is not None and r["ts"] >= as_of):
                     continue
+                # all his stored matches, unweighted: his long-run level (a role hardly changes)
+                a["c90"] += r["minutes"] / 90.0
+                for stat in PLAYER_MODEL_STATS:
+                    a["c_" + stat] += r.get(stat) or 0
                 w = _weight(now - r["ts"], self.ms)
                 if w <= 0:
                     continue
@@ -195,7 +199,7 @@ class PlayerModel:
                 self.agg[pid] = a
                 for key, v in a.items():
                     tot[key] += v
-        self.league_rate = {s: (tot[s] / tot["n90"] if tot["n90"] else 0.0) for s in PLAYER_MODEL_STATS}
+        self.league_rate = {s: (tot["c_" + s] / tot["c90"] if tot["c90"] else 0.0) for s in PLAYER_MODEL_STATS}
         # spread of player counts around their own average rate
         self.phi = {}
         for stat in PLAYER_MODEL_STATS:
@@ -210,11 +214,15 @@ class PlayerModel:
             self.phi[stat] = _dispersion(pairs)
 
     def _rate(self, pid, stat) -> float:
+        """Recent form (weighted) pulled toward HIS OWN long-run rate, not the league's:
+        a goalkeeper with 0 fouls in 60 matches must not be pulled toward an average player.
+        The long-run rate itself is pulled only slightly (1 match) toward the league."""
         a = self.agg.get(pid)
-        k = self.ms.player_prior_matches
         if not a:
             return self.league_rate[stat]
-        return (a[stat] + k * self.league_rate[stat]) / (a["n90"] + k)
+        career = (a["c_" + stat] + self.league_rate[stat]) / (a["c90"] + 1.0)
+        k = self.ms.player_prior_matches
+        return (a[stat] + k * career) / (a["n90"] + k)
 
     def usual_minutes(self, pid) -> float:
         a = self.agg.get(pid)

@@ -120,7 +120,8 @@ async def cmd_rachas(cfg: dict) -> None:
         for msg in format_streak_list(todays(state.picks, day, st.list_min_ev),
                                       f"Picks de {label} (EV >= {st.list_min_ev:+.0%})"):
             print(re.sub(r"</?b>", "", msg), "\n")
-    strong = [p for p in state.picks if p.ev >= st.alert_min_ev]
+    strong = [p for p in state.picks if p.ev >= st.alert_min_ev and p.best_odds <= st.alert_max_odds
+              and p.est_odds <= st.alert_max_est_odds]
     for pk in strong:
         print(re.sub(r"</?b>", "", format_streak_alert(pk)), "\n")
     print(f"{len(state.picks)} picks computed ({st.method}); {len(strong)} would be pushed "

@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS picks (
 """
 
 
+# /balance groups picks by estimated odds, to see where the model really wins
+EST_BANDS = [("est≤1,60", 1.60), ("est 1,60-2,00", 2.00), ("est 2,00-3,00", 3.00), ("est >3,00", 1e9)]
+
+
 class Store:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +124,9 @@ class Store:
         """Per kind ('list' / 'push') and scope: settled, won, void, expected hits, profit."""
         out: dict = {}
         for r in self.db.execute("SELECT * FROM picks WHERE first_seen >= ?", (int(since),)):
-            for k in ((r["kind"], "all"), (r["kind"], r["scope"])):
+            est = 1.0 / r["p"] if r["p"] else 99.0
+            band = next(b for b, hi in EST_BANDS if est <= hi)
+            for k in ((r["kind"], "all"), (r["kind"], r["scope"]), (r["kind"], band)):
                 s = out.setdefault(k, {"n": 0, "won": 0, "void": 0, "pending": 0, "p": 0.0, "profit": 0.0,
                                        "first": r["first_seen"]})
                 s["first"] = min(s["first"], r["first_seen"])

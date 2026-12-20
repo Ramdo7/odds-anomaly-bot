@@ -8,6 +8,7 @@ from datetime import datetime
 from .history import Snapshot, find_match
 from .models import SAVES, TEAM
 from .notify import MADRID
+from .storage import EST_BANDS
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +71,9 @@ def format_balance(summary: dict, list_min_ev: float, alert_min_ev: float) -> st
         if not s:
             continue
         out.append(f"<b>{title}</b>: {_line(s)}")
-        for scope, label in (("team", "Equipos"), ("player", "Jugadores")):
+        groups = [("team", "Equipos"), ("player", "Jugadores")]
+        groups += [(band, "Cuota " + band) for band, _ in EST_BANDS]
+        for scope, label in groups:
             sub = summary.get((kind, scope))
             if sub and sub["n"]:
                 out.append(f"  {label}: {_line(sub)}")

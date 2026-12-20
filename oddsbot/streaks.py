@@ -42,9 +42,12 @@ class StreakSettings:
     min_odds: float = 1.18
     max_odds: float = 8.0
     min_prob: float = 0.03
+    max_est_odds: float = 100.0    # only picks whose estimated odds are at most this
     max_prob: float = 0.97
     list_min_ev: float = 0.10      # shown by the /rachas command
     alert_min_ev: float = 0.70     # pushed automatically
+    alert_max_odds: float = 15.0   # ... only up to these odds
+    alert_max_est_odds: float = 100.0  # ... and estimated odds up to this
     min_team_match: float = 75.0
 
     @classmethod
@@ -239,7 +242,7 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
         p = p_model if use_model else p_streak
         if not use_model and hits / n < st.min_hit_rate:
             continue            # streak method: smoothing would inflate rare events
-        if not (st.min_prob <= p <= st.max_prob):
+        if not (st.min_prob <= p <= st.max_prob) or 1.0 / p > st.max_est_odds:
             continue
         best_source = max(by_source, key=by_source.get)
         best = by_source[best_source]

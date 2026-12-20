@@ -28,12 +28,15 @@ streaks:
   prior_misses: 2
   min_odds: 1.18
   max_odds: 8.0             # long odds amplify any model error
+  max_est_odds: 3.0         # /rachas and /balance: estimated odds up to 3.00 (model 33 %+)
   list_min_ev: 0.10         # /rachas shows events with EV >= +10 %
-  alert_min_ev: 0.70        # pushed automatically when EV >= +70 %
+  alert_min_ev: 0.25        # pushed automatically when EV >= +25 %
+  alert_max_odds: 15.0      # ... and only if the odds are at most this
+  alert_max_est_odds: 2.0   # ... and the estimated odds are at most 2.00 (model 50 %+)
   model:
-    half_life_days: 150     # a match 5 months old counts half as much as yesterday's
+    half_life_days: 250     # a match 8 months old counts half (best in backtest --tune, 20/12/2026)
     prior_matches: 5        # pull team ratings toward the league average (fewer matches -> more pull)
-    player_prior_matches: 3
+    player_prior_matches: 3 # pull a player's recent form toward his own long-run rate
   history_seasons: 2        # current + previous season from ESPN
   espn_league: esp.1        # LaLiga
   sync_minutes: 30

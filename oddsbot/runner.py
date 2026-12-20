@@ -147,6 +147,8 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
     for pk in picks:
         if pk.ev < st.alert_min_ev:
             break                   # picks are sorted by EV
+        if pk.best_odds > st.alert_max_odds or pk.est_odds > st.alert_max_est_odds:
+            continue
         if store.should_send_streak(pk) and await telegram.send(format_streak_alert(pk)):
             store.record_streak(pk)
             store.track_picks([pk], "push")

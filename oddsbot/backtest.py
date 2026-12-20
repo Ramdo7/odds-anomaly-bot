@@ -57,8 +57,10 @@ class Report:
     by_stat: dict = field(default_factory=lambda: defaultdict(Score))  # (kind, stat, method) -> Score
     calib: dict = field(default_factory=lambda: defaultdict(Score))    # (kind, method, bin) -> Score
     streaks: dict = field(default_factory=lambda: defaultdict(Score))  # (kind, method) -> Score
+    rare: dict = field(default_factory=lambda: defaultdict(Score))     # same, events that rarely happened
 
-    def add(self, kind: str, stat: str, p_streak: float, p_model: float, y: int, is_streak: bool) -> None:
+    def add(self, kind: str, stat: str, p_streak: float, p_model: float, y: int, is_streak: bool,
+            is_rare: bool = False) -> None:
         for method, p in (("racha", p_streak), ("modelo", p_model)):
             self.scores[(kind, method)].add(p, y)
             self.by_stat[(kind, stat, method)].add(p, y)
@@ -66,6 +68,8 @@ class Report:
             self.calib[(kind, method, b)].add(p, y)
             if is_streak:
                 self.streaks[(kind, method)].add(p, y)
+            if is_rare:
+                self.rare[(kind, method)].add(p, y)
 
 
 def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
@@ -102,7 +106,8 @@ def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
                         hits, _ = count(values, k)
                         p_streak = (hits + st.prior_hits) / (len(values) + st.prior_hits + st.prior_misses)
                         rep.add("equipos", stat, p_streak, tm.prob(stat, team, opp, home, k),
-                                int(row[stat] >= k), hits / len(values) >= st.min_hit_rate)
+                                int(row[stat] >= k), hits / len(values) >= st.min_hit_rate,
+                                hits / len(values) <= 0.2)
                         counted = True
             for prow in (snap.event_players.get(eid, []) if players else []):
                 if prow["minutes"] < st.player_min_minutes:
@@ -119,7 +124,7 @@ def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
                         p_streak = (hits + st.prior_hits) / (len(values) + st.prior_hits + st.prior_misses)
                         p_model = pm.prob(stat, prow["player_id"], team, opp, home, k)
                         rep.add("jugadores", stat, p_streak, p_model, int((prow.get(stat) or 0) >= k),
-                                hits / len(values) >= st.min_hit_rate)
+                                hits / len(values) >= st.min_hit_rate, hits / len(values) <= 0.2)
             rep.matches += counted
     return rep
 
@@ -160,6 +165,11 @@ def format_report(rep: Report) -> str:
             out.append(f"  Solo rachas (≥60 % en sus últimos partidos, lo que apuesta el canal), {sr.n} líneas:")
             out.append(f"    pasó {sr.y_sum / sr.n:.1%} · racha decía {sr.p_sum / sr.n:.1%} · "
                        f"modelo decía {sm.p_sum / sm.n:.1%}")
+        rr, rm = rep.rare.get((kind, "racha")), rep.rare.get((kind, "modelo"))
+        if rr and rr.n:
+            out.append(f"  Sucesos raros (≤20 % en sus últimos partidos, donde salen las cuotas largas), {rr.n} líneas:")
+            out.append(f"    pasó {rr.y_sum / rr.n:.1%} · racha decía {rr.p_sum / rr.n:.1%} · "
+                       f"modelo decía {rm.p_sum / rm.n:.1%}")
         out.append("")
     return "\n".join(out)
 
