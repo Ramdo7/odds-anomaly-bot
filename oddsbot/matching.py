@@ -29,6 +29,8 @@ def assign_event_keys(events: list[Event]) -> None:
         for a in anchors:
             if abs(a.start - e.start) > MAX_KICKOFF_DIFF:
                 continue
+            if a.league and e.league and a.league != e.league:
+                continue          # same kick-off time in another league
             score = (team_similarity(e.home, a.home) + team_similarity(e.away, a.away)) / 2
             if score > best_score:
                 best, best_score = a, score

@@ -28,7 +28,13 @@ CREATE TABLE IF NOT EXISTS picks (
     last_odds REAL, last_seen INTEGER,
     result INTEGER, actual INTEGER, settled_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
+
+# columns added after the first release: created on start-up in an existing database
+PICK_COLUMNS = {"mkey": "TEXT", "close_odds": "REAL", "close_seen": "INTEGER", "bet": "INTEGER",
+                "bet_at": "INTEGER", "league": "TEXT", "lineup_warned": "INTEGER", "p_model": "REAL",
+                "p_market": "REAL"}
 
 
 # /balance groups picks by estimated odds, to see where the model really wins
@@ -38,9 +44,22 @@ EST_BANDS = [("est≤1,60", 1.60), ("est 1,60-2,00", 2.00), ("est 2,00-3,00", 3.
 class Store:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(picks)")}
+        for col, kind in PICK_COLUMNS.items():
+            if col not in have:
+                self.db.execute(f"ALTER TABLE picks ADD COLUMN {col} {kind}")
+        self.db.commit()
+
+    def get_meta(self, key: str, default=None):
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_meta(self, key: str, value) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, str(value)))
+        self.db.commit()
 
     def should_send(self, alert, resend_hours: float = 12, min_odds_rise: float = 0.05) -> bool:
         row = self.db.execute("SELECT * FROM alerts WHERE key=?", (alert.key(),)).fetchone()
@@ -97,11 +116,12 @@ class Store:
             cur = self.db.execute(
                 """INSERT OR IGNORE INTO picks (key, kind, method, kickoff, match, home_id, away_id, scope,
                        subject_id, team_id, subject, stat, line, p, odds, source, ev, first_seen,
-                       last_odds, last_seen)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       last_odds, last_seen, mkey, close_odds, close_seen, league, p_model, p_market)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (key, kind, pk.method, int(pk.start.timestamp()), f"{pk.home} - {pk.away}", pk.home_id,
                  pk.away_id, pk.scope, pk.subject_id, pk.team_id, pk.subject, pk.stat, pk.line, pk.p,
-                 pk.best_odds, pk.best_source, pk.ev, now, pk.best_odds, now))
+                 pk.best_odds, pk.best_source, pk.ev, now, pk.best_odds, now, pk.key(), pk.best_odds, now,
+                 getattr(pk, "league", None), getattr(pk, "p_model", None), getattr(pk, "p_market", None)))
             if cur.rowcount:
                 added += 1
             else:
@@ -109,6 +129,44 @@ class Store:
                                 (pk.best_odds, now, key, pk.line, now))
         self.db.commit()
         return added
+
+    def pick_id(self, kind: str, pk) -> int | None:
+        row = self.db.execute("SELECT rowid FROM picks WHERE key=?", (f"{kind}|{pk.market_key()}",)).fetchone()
+        return row[0] if row else None
+
+    def update_pick_closing(self, prices: dict, now: float | None = None) -> int:
+        """Latest best price of every tracked line until kick-off: the closing line, for CLV."""
+        now = int(now or time.time())
+        n = 0
+        for r in self.db.execute("SELECT rowid, mkey FROM picks WHERE kickoff > ? AND mkey IS NOT NULL",
+                                 (now,)).fetchall():
+            price = prices.get(r["mkey"])
+            if price:
+                self.db.execute("UPDATE picks SET close_odds=?, close_seen=? WHERE rowid=?", (price, now, r[0]))
+                n += 1
+        self.db.commit()
+        return n
+
+    def mark_bet(self, rowid: int, bet: bool) -> sqlite3.Row | None:
+        self.db.execute("UPDATE picks SET bet=?, bet_at=? WHERE rowid=?",
+                        (1 if bet else None, int(time.time()) if bet else None, rowid))
+        self.db.commit()
+        return self.db.execute("SELECT rowid, * FROM picks WHERE rowid=?", (rowid,)).fetchone()
+
+    def pushed_player_picks(self, start: float, end: float) -> list[sqlite3.Row]:
+        """Pushed player picks kicking off in [start, end] not yet checked against the line-up."""
+        return self.db.execute(
+            "SELECT rowid, * FROM picks WHERE kind='push' AND scope='player' AND lineup_warned IS NULL "
+            "AND kickoff BETWEEN ? AND ?", (int(start), int(end))).fetchall()
+
+    def set_lineup_checked(self, rowid: int, status: int) -> None:
+        """status: 1 starter, 0 not a starter (warned)."""
+        self.db.execute("UPDATE picks SET lineup_warned=? WHERE rowid=?", (status, rowid))
+        self.db.commit()
+
+    def settled_between(self, start: float, end: float, kind: str = "list") -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM picks WHERE kind=? AND result IS NOT NULL AND kickoff BETWEEN ? AND ? "
+                               "ORDER BY kickoff", (kind, int(start), int(end))).fetchall()
 
     def unsettled(self, before: float) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM picks WHERE result IS NULL AND kickoff < ?",
@@ -121,15 +179,25 @@ class Store:
         self.db.commit()
 
     def picks_summary(self, since: float = 0) -> dict:
-        """Per kind ('list' / 'push') and scope: settled, won, void, expected hits, profit."""
+        """Per kind ('list' / 'push' / 'bet') and scope / band: settled, won, void, expected hits,
+        profit, closing-line value."""
         out: dict = {}
+        now = time.time()
         for r in self.db.execute("SELECT * FROM picks WHERE first_seen >= ?", (int(since),)):
             est = 1.0 / r["p"] if r["p"] else 99.0
             band = next(b for b, hi in EST_BANDS if est <= hi)
-            for k in ((r["kind"], "all"), (r["kind"], r["scope"]), (r["kind"], band)):
+            keys = [(r["kind"], "all"), (r["kind"], r["scope"]), (r["kind"], band)]
+            if r["bet"]:
+                keys.append(("bet", "all"))
+            for k in keys:
                 s = out.setdefault(k, {"n": 0, "won": 0, "void": 0, "pending": 0, "p": 0.0, "profit": 0.0,
-                                       "first": r["first_seen"]})
+                                       "first": r["first_seen"], "clv_n": 0, "clv": 0.0, "clv_pos": 0})
                 s["first"] = min(s["first"], r["first_seen"])
+                # CLV: price taken vs the last price before kick-off (positive = beat the close)
+                if r["close_odds"] and r["kickoff"] <= now:
+                    s["clv_n"] += 1
+                    s["clv"] += r["odds"] / r["close_odds"] - 1
+                    s["clv_pos"] += r["odds"] > r["close_odds"]
                 if r["result"] is None:
                     s["pending"] += 1
                 elif r["result"] < 0:

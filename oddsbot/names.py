@@ -26,8 +26,46 @@ def norm(text: str) -> str:
     return _SPACES.sub(" ", text).strip()
 
 
+# Spanish bookmakers write foreign clubs in Spanish ("Bolonia", "Marsella"); ESPN in English.
+# Applied to the whole normalised name first, then word by word.
+_TEAM_ALIASES = {
+    # Italy
+    "bolonia": "bologna", "napoles": "napoli", "ssc napoli": "napoli", "ac milan": "milan",
+    "inter": "internazionale", "inter de milan": "internazionale", "inter milan": "internazionale",
+    "fc internazionale milano": "internazionale", "as roma": "roma", "turin": "torino",
+    "genova": "genoa", "hellas verona": "verona",
+    # France
+    "marsella": "marseille", "olympique de marsella": "marseille", "olympique de marseille": "marseille",
+    "olympique lyon": "lyon", "olympique lyonnais": "lyon", "olympique de lyon": "lyon", "niza": "nice",
+    "ogc nice": "nice", "estrasburgo": "strasbourg", "rc strasbourg": "strasbourg", "psg": "paris saint germain",
+    "paris sg": "paris saint germain", "paris st germain": "paris saint germain", "paris fc": "parisfc",
+    "rennes": "stade rennais", "stade rennes": "stade rennais", "burdeos": "bordeaux", "tolosa": "toulouse",
+    "le havre": "le havre ac", "auxerre": "aj auxerre",
+    # Germany
+    "bayern de munich": "bayern munich", "bayern munchen": "bayern munich", "fc bayern munchen": "bayern munich",
+    "colonia": "cologne", "fc colonia": "cologne", "koln": "cologne", "1 fc koln": "cologne",
+    "fc koln": "cologne", "maguncia": "mainz", "fsv mainz 05": "mainz", "mainz 05": "mainz",
+    "1 fsv mainz 05": "mainz", "friburgo": "freiburg", "wolfsburgo": "wolfsburg", "hamburgo": "hamburg sv",
+    "hamburger sv": "hamburg sv", "augsburgo": "augsburg", "eintracht francfort": "eintracht frankfurt",
+    "francfort": "frankfurt", "schalke": "schalke 04", "fc schalke 04": "schalke 04",
+    "monchengladbach": "borussia monchengladbach", "b monchengladbach": "borussia monchengladbach",
+    "gladbach": "borussia monchengladbach", "leverkusen": "bayer leverkusen", "dortmund": "borussia dortmund",
+    "union berlin": "1 union berlin", "hoffenheim": "tsg hoffenheim", "leipzig": "rb leipzig",
+    # England
+    "man utd": "manchester united", "man united": "manchester united", "man city": "manchester city",
+    "spurs": "tottenham hotspur", "tottenham": "tottenham hotspur", "wolves": "wolverhampton wanderers",
+    "wolverhampton": "wolverhampton wanderers", "nottm forest": "nottingham forest",
+    "brighton": "brighton hove albion", "bournemouth": "afc bournemouth", "newcastle": "newcastle united",
+    "leeds": "leeds united", "west ham": "west ham united",
+}
+
+
 def norm_team(text: str) -> str:
-    return " ".join(t for t in norm(text).split() if t not in _TEAM_NOISE)
+    name = norm(text)
+    name = _TEAM_ALIASES.get(name, name)
+    words = [t for t in name.split() if t not in _TEAM_NOISE]
+    name = " ".join(words)
+    return _TEAM_ALIASES.get(name, name)
 
 
 def team_similarity(a: str, b: str) -> float:

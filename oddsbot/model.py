@@ -26,10 +26,18 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .models import CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SAVES, SHOTS, SHOTS_ON_TARGET
+from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_TOTAL, FOULS_WON, SAVES, SHOTS,
+                     SHOTS_ON_TARGET, TEAM)
 
 TEAM_MODEL_STATS = (SHOTS, SHOTS_ON_TARGET, CORNERS, CARDS, FOULS_COMMITTED, SAVES)
-PLAYER_MODEL_STATS = (SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED)
+PLAYER_MODEL_STATS = (SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED, FOULS_TOTAL)
+
+
+def player_stat(row: dict, stat: str) -> int:
+    """A player's count in one match; fouls_total = committed + won."""
+    if stat == FOULS_TOTAL:
+        return (row.get(FOULS_COMMITTED) or 0) + (row.get(FOULS_WON) or 0)
+    return row.get(stat) or 0
 DAY = 86400.0
 
 
@@ -98,13 +106,19 @@ def _dispersion(pairs: list[tuple[float, float, float]]) -> float:
 
 # ---------------------------------------------------------------- teams
 class TeamModel:
-    def __init__(self, snap, ms: ModelSettings | None = None, as_of: float | None = None):
+    """Ratings of one league (league=None: every stored match, used by the tests)."""
+
+    def __init__(self, snap, ms: ModelSettings | None = None, as_of: float | None = None,
+                 league: str | None = None):
         self.ms = ms or ModelSettings()
+        self.league = league
         rows = []
         latest = 0
         for series in snap.team_series.values():
             for r in series:
                 if "opp" not in r or (as_of is not None and r["ts"] >= as_of):
+                    continue
+                if league is not None and r.get("league", league) != league:
                     continue
                 rows.append(r)
                 latest = max(latest, r["ts"])
@@ -170,7 +184,7 @@ class TeamModel:
 
 # ---------------------------------------------------------------- players
 class PlayerModel:
-    def __init__(self, snap, team_model: TeamModel, ms: ModelSettings | None = None,
+    def __init__(self, snap, team_model: TeamModel | None = None, ms: ModelSettings | None = None,
                  as_of: float | None = None):
         self.ms = ms or ModelSettings()
         self.tm = team_model
@@ -186,7 +200,7 @@ class PlayerModel:
                 # all his stored matches, unweighted: his long-run level (a role hardly changes)
                 a["c90"] += r["minutes"] / 90.0
                 for stat in PLAYER_MODEL_STATS:
-                    a["c_" + stat] += r.get(stat) or 0
+                    a["c_" + stat] += player_stat(r, stat)
                 w = _weight(now - r["ts"], self.ms)
                 if w <= 0:
                     continue
@@ -194,7 +208,7 @@ class PlayerModel:
                 a["n90"] += w * r["minutes"] / 90.0
                 a["min"] += w * r["minutes"]
                 for stat in PLAYER_MODEL_STATS:
-                    a[stat] += w * (r.get(stat) or 0)
+                    a[stat] += w * player_stat(r, stat)
             if a:
                 self.agg[pid] = a
                 for key, v in a.items():
@@ -210,7 +224,7 @@ class PlayerModel:
                     if r["minutes"] >= self.ms.player_min_minutes and (as_of is None or r["ts"] < as_of):
                         w = _weight(now - r["ts"], self.ms)
                         if w > 0:
-                            pairs.append((r.get(stat) or 0, rate * r["minutes"] / 90.0, w))
+                            pairs.append((player_stat(r, stat), rate * r["minutes"] / 90.0, w))
             self.phi[stat] = _dispersion(pairs)
 
     def _rate(self, pid, stat) -> float:
@@ -228,18 +242,66 @@ class PlayerModel:
         a = self.agg.get(pid)
         return a["min"] / a["w"] if a and a["w"] else 85.0
 
-    def expected(self, stat: str, pid, team, opp, home: bool) -> float:
+    def expected(self, stat: str, pid, team, opp, home: bool, tm: TeamModel | None = None) -> float:
+        tm = tm or self.tm
         if stat == SAVES:                       # goalkeeper: his team's saves
-            return self.tm.expected(SAVES, team, opp, home)
+            return tm.expected(SAVES, team, opp, home)
+        if stat == FOULS_TOTAL:                 # committed + won, each with its own situation
+            return (self.expected(FOULS_COMMITTED, pid, team, opp, home, tm)
+                    + self.expected(FOULS_WON, pid, team, opp, home, tm))
         base = self._rate(pid, stat) * self.usual_minutes(pid) / 90.0
         if stat == FOULS_WON:                   # depends on how many fouls the opponent commits
-            mu = self.tm.mu.get(FOULS_COMMITTED)
-            factor = (mu[not home] / mu[None] * self.tm.att[FOULS_COMMITTED][opp]) if mu and mu[None] else 1.0
+            mu = tm.mu.get(FOULS_COMMITTED)
+            factor = (mu[not home] / mu[None] * tm.att[FOULS_COMMITTED][opp]) if mu and mu[None] else 1.0
         else:                                   # shots / fouls committed follow his team's count
-            factor = self.tm.situation(stat, team, opp, home)
+            factor = tm.situation(stat, team, opp, home)
         return base * factor
 
-    def prob(self, stat: str, pid, team, opp, home: bool, threshold: int) -> float:
-        lam = self.expected(stat, pid, team, opp, home)
-        phi = self.tm.phi.get(SAVES, 1.0) if stat == SAVES else self.phi.get(stat, 1.0)
+    def prob(self, stat: str, pid, team, opp, home: bool, threshold: int, tm: TeamModel | None = None) -> float:
+        tm = tm or self.tm
+        lam = self.expected(stat, pid, team, opp, home, tm)
+        phi = tm.phi.get(SAVES, 1.0) if stat == SAVES else self.phi.get(stat, 1.0)
         return prob_at_least(threshold, lam, phi)
+
+
+# ---------------------------------------------------------------- everything together
+class ModelSet:
+    """Team ratings per league + one player model + calibration, built once per history update."""
+
+    def __init__(self, snap, ms: ModelSettings | None = None, calibration=None, as_of: float | None = None):
+        self.snap, self.ms, self.as_of = snap, ms or ModelSettings(), as_of
+        self.calibration = calibration
+        self._teams: dict = {}
+        self._players = None
+
+    @property
+    def players(self) -> PlayerModel:
+        if self._players is None:                 # built on first use (the team-only tuning skips it)
+            self._players = PlayerModel(self.snap, None, self.ms, self.as_of)
+        return self._players
+
+    def team_model(self, league: str | None) -> TeamModel:
+        if league not in self._teams:
+            self._teams[league] = TeamModel(self.snap, self.ms, self.as_of, league)
+        return self._teams[league]
+
+    def league_of(self, team_id) -> str | None:
+        return self.snap.team_league.get(team_id) if hasattr(self.snap, "team_league") else None
+
+    def expected(self, scope: str, stat: str, sid, team, opp, home: bool) -> float:
+        tm = self.team_model(self.league_of(team))
+        if scope == TEAM:
+            return tm.expected(stat, team, opp, home)
+        return self.players.expected(stat, sid, team, opp, home, tm)
+
+    def raw_prob(self, scope: str, stat: str, sid, team, opp, home: bool, threshold: int) -> float:
+        tm = self.team_model(self.league_of(team))
+        if scope == TEAM:
+            return tm.prob(stat, team, opp, home, threshold)
+        return self.players.prob(stat, sid, team, opp, home, threshold, tm)
+
+    def prob(self, scope: str, stat: str, sid, team, opp, home: bool, threshold: int) -> float:
+        p = self.raw_prob(scope, stat, sid, team, opp, home, threshold)
+        if self.calibration is not None:
+            p = self.calibration.apply("equipos" if scope == TEAM else "jugadores", stat, p)
+        return p

@@ -123,7 +123,7 @@ def test_model_picks_one_match_one_line_per_market(league):
     msgs = format_streak_list(picks, "Picks de hoy")
     assert msgs[0].count("⚽") == 1 and "Athletic Club - Real Betis" in msgs[0] and "mod " in msgs[0]
     alert = format_streak_alert(shots)
-    assert "Modelo" in alert and "Racha pura diría" in alert and "Racha:" in alert
+    assert "Modelo" in alert and "racha pura diría" in alert and "Racha:" in alert
 
     all_lines = compute(quotes, snap, StreakSettings(list_min_ev=-1.0, min_games=5, player_min_games=5,
                                                      best_line_only=False), NOW)
@@ -196,9 +196,10 @@ class FakeTelegram:
     def __init__(self):
         self.sent = []
 
-    async def send(self, text):
+    async def send(self, text, buttons=None):
         self.sent.append(text)
-        return True
+        self.buttons = buttons
+        return len(self.sent)
 
 
 def test_cycle_pushes_tracks_and_answers_balance(league, tmp_path, monkeypatch):
@@ -218,13 +219,15 @@ def test_cycle_pushes_tracks_and_answers_balance(league, tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "collect", fake_collect)
     monkeypatch.setattr(runner, "build_sources", lambda client, cfg: [])
-    cfg = {"anomalies": False, "streaks": {"min_games": 5, "max_odds": 8.0}, "thresholds_obj": None}
+    cfg = {"anomalies": False, "streaks": {"min_games": 5, "max_odds": 8.0}, "thresholds_obj": None,
+           "daily_summary": {"enabled": False}}
     store = Store(str(tmp_path / "bot.sqlite"))
     tg = FakeTelegram()
     state = runner.BotState()
     asyncio.run(runner.run_cycle(None, cfg, store, tg, history=FakeHistory(snap), state=state))
     assert len(state.picks) == 1 and state.picks[0].ev > 0.7
     assert len(tg.sent) == 1 and "PICK" in tg.sent[0]
+    assert tg.buttons and tg.buttons[0][0][1].startswith("bet:")          # the "Apostado" button
     s = store.picks_summary()
     assert s[("list", "all")]["pending"] == 1 and s[("push", "all")]["pending"] == 1
     asyncio.run(runner.run_cycle(None, cfg, store, tg, history=FakeHistory(snap), state=state))

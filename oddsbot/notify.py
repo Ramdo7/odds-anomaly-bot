@@ -78,27 +78,61 @@ def _pct(p: float) -> str:
     return f"{p:.0%}".replace("%", " %")
 
 
-def format_streak_alert(pk) -> str:
+LEAGUE_FLAGS = {"esp.1": "🇪🇸", "eng.1": "🏴", "ita.1": "🇮🇹", "ger.1": "🇩🇪", "fra.1": "🇫🇷"}
+
+
+def suggested_stake(p: float, odds: float, staking: dict | None) -> tuple[float, float] | None:
+    """Fractional Kelly: (amount, fraction of the bankroll), or None if staking is off / no edge."""
+    if not staking or not staking.get("bankroll"):
+        return None
+    edge = p * odds - 1
+    if edge <= 0 or odds <= 1:
+        return None
+    frac = edge / (odds - 1) * staking.get("kelly_fraction", 0.25)
+    frac = min(frac, staking.get("max_stake_pct", 0.03))
+    return round(staking["bankroll"] * frac, 2), frac
+
+
+def lineup_text(pk) -> str:
+    if getattr(pk, "lineup", None) is True:
+        return "✅ Titular"
+    if getattr(pk, "lineup", None) is False:
+        return "🪑 NO es titular (si no juega, la apuesta se anula)"
+    return ""
+
+
+def format_streak_alert(pk, staking: dict | None = None) -> str:
     kickoff = pk.start.astimezone(MADRID).strftime("%d/%m %H:%M")
     src = SOURCE_NAMES.get(pk.best_source, pk.best_source)
     others = " · ".join(f"{SOURCE_NAMES.get(s, s)} {_num(o)}" for s, o in
                         sorted(pk.other_odds.items(), key=lambda kv: -kv[1]))
     head = "🔥 <b>RACHA</b>" if pk.method == "streak" else "📌 <b>PICK</b>"
+    flag = LEAGUE_FLAGS.get(getattr(pk, "league", None) or "", "⚽")
     lines = [
         f"{head} · EV {pk.ev:+.0%}",
-        f"⚽ {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff}",
+        f"{flag} {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff}",
         f"🎯 <b>{html.escape(pk.subject)}</b> — {html.escape(_streak_cond(pk))}",
-        f"📈 Racha: {pk.hits}/{pk.n} últimos partidos · {pk.run} seguidos",
     ]
+    if lineup_text(pk):
+        lines.append(lineup_text(pk))
+    lines.append(f"📈 Racha: {pk.hits}/{pk.n} últimos partidos · {pk.run} seguidos")
     if pk.method == "model":
         exp = f" (media esperada {pk.expected:.1f})".replace(".", ",") if pk.expected else ""
-        lines.append(f"🧮 Modelo{exp}: {_pct(pk.p)} → cuota estimada {_num(pk.est_odds)}")
-        lines.append(f"📐 Racha pura diría {_num(1 / pk.p_streak)}")
+        p_model = pk.p_model if pk.p_model is not None else pk.p
+        lines.append(f"🧮 Modelo{exp}: {_pct(p_model)}")
+        if pk.p_market is not None and abs(pk.p - p_model) > 1e-9:
+            lines.append(f"🏦 Otras casas: {_pct(pk.p_market)} → mezcla {_pct(pk.p)}")
+        streak = f" (racha pura diría {_num(1 / pk.p_streak)})" if pk.p_streak else ""
+        lines.append(f"📐 Cuota estimada {_num(pk.est_odds)}{streak}")
     else:
         lines.append(f"📐 Cuota estimada {_num(pk.est_odds)} ({pk.p:.0%})")
     lines.append(f"💰 Mejor cuota <b>{_num(pk.best_odds)}</b> en {html.escape(src)}")
     if others:
         lines.append(f"📊 Resto: {html.escape(others)}")
+    stake = suggested_stake(pk.p, pk.best_odds, staking)
+    if stake:
+        pct = f"{stake[1]:.1%}".replace(".", ",")
+        lines.append(f"💶 Importe sugerido: <b>{_num(stake[0])} €</b> ({pct} de tu banca)")
     if pk.method == "streak":
         lines.append("ℹ️ Estimación por racha: no tiene en cuenta rival ni campo.")
     return "\n".join(lines)
@@ -114,12 +148,14 @@ def format_streak_list(picks, title: str, max_len: int = 3800) -> list[str]:
     blocks = []
     for items in by_match.values():
         first = items[0]
-        head = (f"⚽ <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
+        flag = LEAGUE_FLAGS.get(getattr(first, "league", None) or "", "⚽")
+        head = (f"{flag} <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
                 f"{first.start.astimezone(MADRID):%H:%M}")
         rows = []
         for pk in items:
             model = f" · mod {pk.p:.0%}" if pk.method == "model" else ""
-            rows.append(f"• {html.escape(pk.subject)} {html.escape(_streak_cond(pk))} — {pk.hits}/{pk.n}{model}"
+            mark = {True: " ✅", False: " 🪑"}.get(getattr(pk, "lineup", None), "")
+            rows.append(f"• {html.escape(pk.subject)}{mark} {html.escape(_streak_cond(pk))} — {pk.hits}/{pk.n}{model}"
                         f" · est {_num(pk.est_odds)} · {html.escape(SOURCE_NAMES.get(pk.best_source, pk.best_source))}"
                         f" {_num(pk.best_odds)} · <b>EV {pk.ev:+.0%}</b>")
         blocks.append("\n".join([head, *rows]))
@@ -142,6 +178,16 @@ def format_streak_list(picks, title: str, max_len: int = 3800) -> list[str]:
     return messages
 
 
+def keyboard(buttons: list) -> dict:
+    return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
+
+
+def bet_buttons(pick_id: int, bet: bool) -> list:
+    if bet:
+        return [[("✅ Apostado · tocar para deshacer", f"unbet:{pick_id}")]]
+    return [[("💸 Apostado", f"bet:{pick_id}")]]
+
+
 class Telegram:
     def __init__(self, client: AsyncSession):
         self.client = client
@@ -152,34 +198,51 @@ class Telegram:
     def enabled(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    async def send(self, text: str) -> bool:
+    def _url(self, method: str) -> str:
+        return f"https://api.telegram.org/bot{self.token}/{method}"
+
+    async def send(self, text: str, buttons: list | None = None):
+        """Send a message; returns its message id (truthy) or False. buttons: [[(text, data)], ...]"""
         if not self.enabled:
             log.warning("Telegram not configured; message not sent")
             return False
-        r = await self.client.post(
-            f"https://api.telegram.org/bot{self.token}/sendMessage",
-            json={"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
-                  "disable_web_page_preview": True})
+        body = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+        if buttons:
+            body["reply_markup"] = keyboard(buttons)
+        r = await self.client.post(self._url("sendMessage"), json=body)
         if r.status_code != 200:
             log.error("Telegram error %s: %s", r.status_code, r.text[:200])
             return False
-        return True
+        try:
+            return r.json()["result"]["message_id"]
+        except Exception:
+            return True
+
+    async def edit_buttons(self, message_id: int, buttons: list) -> None:
+        await self.client.post(self._url("editMessageReplyMarkup"), json={
+            "chat_id": self.chat_id, "message_id": message_id, "reply_markup": keyboard(buttons)})
+
+    async def answer_callback(self, callback_id: str, text: str) -> None:
+        await self.client.post(self._url("answerCallbackQuery"), json={"callback_query_id": callback_id,
+                                                                       "text": text})
 
     async def set_commands(self) -> None:
         await self.client.post(f"https://api.telegram.org/bot{self.token}/setMyCommands", json={
             "commands": [
                 {"command": "rachas", "description": "Sucesos de hoy con EV >= +10 %"},
                 {"command": "manana", "description": "Sucesos de mañana con EV >= +10 %"},
-                {"command": "balance", "description": "Aciertos y beneficio de los picks ya jugados"},
+                {"command": "balance", "description": "Aciertos, beneficio y CLV de los picks ya jugados"},
+                {"command": "resumen", "description": "Resumen de ayer y picks de hoy"},
                 {"command": "estado", "description": "Estado del bot"},
             ]})
 
-    async def poll_commands(self, handler) -> None:
-        """Long-poll getUpdates forever and pass commands from our own chat to handler(text)."""
+    async def poll_commands(self, handler, on_button=None) -> None:
+        """Long-poll getUpdates forever: commands from our own chat go to handler(text),
+        button presses to on_button(data) -> (short answer, new buttons or None)."""
         offset = None
         while True:
             try:
-                params = {"timeout": 25, "allowed_updates": '["message"]'}
+                params = {"timeout": 25, "allowed_updates": '["message","callback_query"]'}
                 if offset is not None:
                     params["offset"] = offset
                 r = await self.client.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
@@ -191,6 +254,15 @@ class Telegram:
                     continue
                 for upd in r.json().get("result", []):
                     offset = upd["update_id"] + 1
+                    cq = upd.get("callback_query")
+                    if cq:
+                        cq_chat = str(((cq.get("message") or {}).get("chat") or {}).get("id"))
+                        if cq_chat == str(self.chat_id) and on_button:
+                            answer, buttons = await on_button(cq.get("data") or "")
+                            await self.answer_callback(cq["id"], answer)
+                            if buttons is not None:
+                                await self.edit_buttons(cq["message"]["message_id"], buttons)
+                        continue
                     msg = upd.get("message") or {}
                     if str((msg.get("chat") or {}).get("id")) != str(self.chat_id):
                         continue          # ignore anyone who is not you

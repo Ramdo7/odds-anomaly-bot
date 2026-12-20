@@ -1,7 +1,7 @@
 import json
 
 
-from oddsbot.models import CORNERS, FOULS_COMMITTED, FOULS_WON, MATCH, PLAYER, SHOTS, TEAM
+from oddsbot.models import CORNERS, FOULS_COMMITTED, FOULS_TOTAL, FOULS_WON, MATCH, PLAYER, SHOTS, TEAM
 from oddsbot.sources import bwin, codere, paf, winamax
 from oddsbot.sources.base import parse_over_under, parse_plus
 
@@ -66,6 +66,6 @@ def test_bwin():
     assert ev.sr_id == 72478780 and ev.away == "Osasuna"
     qs = bwin.parse_fixture(bwin.Bwin(CLIENT, {}), ev, BWIN_FIXTURE_VIEW)
     moro = by(qs, subject="Raúl Moro")[0]
-    assert (moro.stat, moro.line, moro.odds) == (FOULS_COMMITTED, 1.5, 1.43)
+    assert (moro.stat, moro.line, moro.odds) == (FOULS_TOTAL, 1.5, 1.43)     # committed + won
     assert sorted(q.line for q in by(qs, stat=SHOTS, subject="away")) == [5.5, 6.5]
     assert len(by(qs, stat=CORNERS, subject="home")) == 2

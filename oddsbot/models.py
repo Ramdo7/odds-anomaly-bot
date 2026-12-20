@@ -10,6 +10,7 @@ SHOTS = "shots"
 SHOTS_ON_TARGET = "shots_on_target"
 FOULS_COMMITTED = "fouls_committed"
 FOULS_WON = "fouls_won"
+FOULS_TOTAL = "fouls_total"      # committed + won (bwin's "Jugador - Total de faltas")
 TACKLES = "tackles"
 CORNERS = "corners"
 CARDS = "cards"
@@ -20,6 +21,7 @@ STAT_LABELS_ES = {
     SHOTS_ON_TARGET: "remates a puerta",
     FOULS_COMMITTED: "faltas cometidas",
     FOULS_WON: "faltas recibidas",
+    FOULS_TOTAL: "faltas totales (com.+rec.)",
     TACKLES: "entradas",
     CORNERS: "córners",
     CARDS: "tarjetas",

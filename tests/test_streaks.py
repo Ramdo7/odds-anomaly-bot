@@ -98,7 +98,7 @@ def test_history_sync_is_incremental(tmp_path):
     client = FakeESPN()
     h = History(client, str(tmp_path / "h.sqlite"), {"sync_minutes": 0})
     assert asyncio.run(h.sync(force=True)) == 2               # 101 and 201; 102 not played yet
-    assert h.counts() == {"matches": 2, "with_stats": 2, "player_rows": 6}
+    assert h.counts() == {"matches": 2, "with_stats": 2, "player_rows": 6, "leagues": {"esp.1": 2}}
     client.calls.clear()
     assert asyncio.run(h.sync(force=True)) == 0
     assert client.calls == []          # nothing re-downloaded: 102 waits for kick-off, 201's season is complete

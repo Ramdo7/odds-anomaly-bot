@@ -13,15 +13,15 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .model import ModelSettings, PlayerModel, TeamModel
-from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SAVES, SHOTS, SHOTS_ON_TARGET,
-                     STAT_LABELS_ES)
+from .model import ModelSet, ModelSettings, player_stat
+from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_TOTAL, FOULS_WON, SAVES, SHOTS,
+                     SHOTS_ON_TARGET, STAT_LABELS_ES)
 from .streaks import StreakSettings, count, player_values, team_values
 
 TEAM_LINES = {SHOTS: range(7, 19), SHOTS_ON_TARGET: range(2, 9), CORNERS: range(2, 9),
               CARDS: range(1, 6), FOULS_COMMITTED: range(8, 17), SAVES: range(1, 7)}
 PLAYER_LINES = {SHOTS: range(1, 5), SHOTS_ON_TARGET: range(1, 4), FOULS_WON: range(1, 5),
-                FOULS_COMMITTED: range(1, 4)}
+                FOULS_COMMITTED: range(1, 4), FOULS_TOTAL: range(1, 6)}
 BINS = [(0.0, 0.2), (0.2, 0.4), (0.4, 0.5), (0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
 
 
@@ -58,9 +58,17 @@ class Report:
     calib: dict = field(default_factory=lambda: defaultdict(Score))    # (kind, method, bin) -> Score
     streaks: dict = field(default_factory=lambda: defaultdict(Score))  # (kind, method) -> Score
     rare: dict = field(default_factory=lambda: defaultdict(Score))     # same, events that rarely happened
+    bins: dict = field(default_factory=lambda: defaultdict(dict))      # (period, kind, stat) -> {logit: [n, y]}
+    leagues: dict = field(default_factory=lambda: defaultdict(int))    # league -> matches
+    period: int = 0                                                    # 0 older half, 1 newer half
 
     def add(self, kind: str, stat: str, p_streak: float, p_model: float, y: int, is_streak: bool,
             is_rare: bool = False) -> None:
+        pm = min(max(p_model, 1e-4), 1 - 1e-4)
+        x = round(math.log(pm / (1 - pm)) * 20) / 20          # logit in steps of 0.05
+        cell = self.bins[(self.period, kind, stat)].setdefault(x, [0, 0])
+        cell[0] += 1
+        cell[1] += y
         for method, p in (("racha", p_streak), ("modelo", p_model)):
             self.scores[(kind, method)].add(p, y)
             self.by_stat[(kind, stat, method)].add(p, y)
@@ -85,12 +93,18 @@ def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
     for eid, m in events:
         if m["ts"] - first_ts >= warmup_days * 86400:
             by_day[m["ts"] // 86400].append((eid, m))
+    days = sorted(by_day)
+    split_day = days[len(days) // 2] if days else 0
 
-    for day, todays in sorted(by_day.items()):
+    for day in days:
+        todays = by_day[day]
+        rep.period = int(day >= split_day)
         cutoff = day * 86400                           # only matches before this day
-        tm = TeamModel(snap, ms, as_of=cutoff)
-        pm = PlayerModel(snap, tm, ms, as_of=cutoff) if players else None
+        models = ModelSet(snap, ms, as_of=cutoff)
         for eid, m in todays:
+            league = m.get("league")
+            tm = models.team_model(league if hasattr(snap, "team_league") else None)
+            rep.leagues[league or "-"] += 1
             counted = False
             for team, opp, home in ((m["home_id"], m["away_id"], True), (m["away_id"], m["home_id"], False)):
                 row = snap.team_match.get((eid, team))
@@ -119,11 +133,12 @@ def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
                     values = player_values(snap, prow["player_id"], stat, st, before=cutoff)
                     if len(values) < st.player_min_games:
                         continue
+                    actual = player_stat(prow, stat)
                     for k in lines:
                         hits, _ = count(values, k)
                         p_streak = (hits + st.prior_hits) / (len(values) + st.prior_hits + st.prior_misses)
-                        p_model = pm.prob(stat, prow["player_id"], team, opp, home, k)
-                        rep.add("jugadores", stat, p_streak, p_model, int((prow.get(stat) or 0) >= k),
+                        p_model = models.players.prob(stat, prow["player_id"], team, opp, home, k, tm)
+                        rep.add("jugadores", stat, p_streak, p_model, int(actual >= k),
                                 hits / len(values) >= st.min_hit_rate, hits / len(values) <= 0.2)
             rep.matches += counted
     return rep
@@ -194,3 +209,36 @@ def tune(snap, st: StreakSettings, base: ModelSettings) -> str:
     out.append(f"Mejor: half_life_days: {half_life}, prior_matches: {prior} "
                f"(ponlo en config.yaml, apartado streaks → model)")
     return "\n".join(out)
+
+
+def calibrate(snap, st: StreakSettings, ms: ModelSettings):
+    """Backtest, fit the recalibration and describe it. Returns (Calibration, text)."""
+    from .calibration import Calibration, _sigmoid
+    rep = run(snap, st, ms)
+    cal = Calibration.fit(rep)
+    out = [f"Recalibración con {rep.matches} partidos "
+           f"({', '.join(f'{k} {v}' for k, v in sorted(rep.leagues.items()))})",
+           "Ajustada con la mitad antigua y comprobada con la mitad reciente (log loss: menos es mejor):"]
+    out += [f"  {n}" for n in cal.notes]
+    for kind in ("equipos", "jugadores"):
+        cells: dict = defaultdict(lambda: [0, 0.0, 0.0, 0.0])      # bin -> [n, sum p raw, sum p cal, hits]
+        for (period, k, stat), bins in rep.bins.items():
+            if period != 1 or k != kind:
+                continue
+            for x, (n, y) in bins.items():
+                p_raw = _sigmoid(x)
+                p_cal = cal.apply(kind, stat, p_raw)
+                b = next(i for i, (lo, hi) in enumerate(BINS) if lo <= p_cal < hi)
+                c = cells[b]
+                c[0] += n
+                c[1] += p_raw * n
+                c[2] += p_cal * n
+                c[3] += y
+        if not cells:
+            continue
+        out.append(f"  {kind.upper()} tras recalibrar (mitad reciente): dice / pasó (n)")
+        for i, (lo, hi) in enumerate(BINS):
+            n, _, pc, y = cells.get(i, [0, 0, 0, 0])
+            if n:
+                out.append(f"    {lo:.0%}-{min(hi, 1):.0%}".ljust(16) + f"{pc / n:5.1%} / {y / n:5.1%} ({n:>6})")
+    return cal, "\n".join(out)

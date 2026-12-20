@@ -1,8 +1,9 @@
 """bwin (bwin.es) — CDS API. Needs the public access id the website uses.
 
 Get it once from the browser console on bwin.es:  clientConfig.msConnection.pushAccessId
-and put it in BWIN_ACCESS_ID. bwin's "faltas" player market is fouls committed
-(checked against Codere's prices).
+and put it in BWIN_ACCESS_ID. bwin's "faltas" player market ("Jugador - Total de faltas")
+counts fouls committed + fouls won: Boyé 3+ at 1.35 when Paf paid 2.90 for 3+ committed and
+Gonzalo Villar (midfielder) 3+ at 2.00 (checked on the website, 20/12/2026).
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import os
 import re
 from datetime import datetime
 
-from ..models import (CARDS, CORNERS, SAVES, FOULS_COMMITTED, MATCH, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
+from ..models import (CARDS, CORNERS, FOULS_TOTAL, MATCH, OVER, PLAYER, SAVES, SHOTS, SHOTS_ON_TARGET,
                       TACKLES, TEAM, Event, Quote)
 from ..names import pick_team
 from .base import Source, parse_over_under, parse_plus
@@ -18,7 +19,7 @@ from .base import Source, parse_over_under, parse_plus
 BASE = "https://www.bwin.es/cds-api/bettingoffer"
 
 _PLAYER = re.compile(r"^(\d+) o más (entradas|faltas|tiros a portería|tiros)$")
-_PLAYER_STAT = {"entradas": TACKLES, "faltas": FOULS_COMMITTED,
+_PLAYER_STAT = {"entradas": TACKLES, "faltas": FOULS_TOTAL,
                 "tiros a portería": SHOTS_ON_TARGET, "tiros": SHOTS}
 _TEAM_SHOTS = re.compile(r"^(.+): (Tiros a portería|Tiros|Paradas del portero)$")
 _TEAM_CORNERS = re.compile(r"^(.+) - Total de (córners|tarjetas)$")
