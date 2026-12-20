@@ -313,3 +313,24 @@ def test_models_are_cached_until_the_history_changes(league, tmp_path):
     assert get_models(cfg, snap, hist, state) is m1
     hist.version = 2
     assert get_models(cfg, snap, hist, state) is not m1
+
+
+def test_suspended_prices_are_dropped(monkeypatch):
+    from oddsbot import runner
+    ev = Event("codere", "1", "A", "B", NOW + timedelta(hours=5), sr_id=1)
+    ev2 = Event("bwin", "2", "A", "B", NOW + timedelta(hours=5), sr_id=1)
+    mk = lambda e, line, odds: Quote(source=e.source, group=e.source, event=e, stat=SHOTS, scope=TEAM,  # noqa
+                                     subject="home", subject_key="home", line=line, side=OVER, odds=odds)
+    good, bad, flat = mk(ev, 10.5, 2.0), mk(ev, 11.5, 0.0), mk(ev2, 12.5, 1.0)
+
+    async def fake_events(src, cfg):
+        return [ev] if src.name == "codere" else [ev2]
+
+    async def fake_quotes(src, event):
+        return [good, bad] if src.name == "codere" else [flat]
+
+    monkeypatch.setattr(runner, "_events_for", fake_events)
+    monkeypatch.setattr(runner, "_quotes_for", fake_quotes)
+    sources = [SimpleNamespace(name="codere", group="codere"), SimpleNamespace(name="bwin", group="bwin")]
+    quotes = asyncio.run(runner.collect(sources, {"leagues": []}))
+    assert quotes == [good]

@@ -81,7 +81,8 @@ async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
             if len(groups_per_key[e.key]) >= 2:
                 tasks.append(_quotes_for(s, e))
     results = await asyncio.gather(*tasks)
-    quotes = [q for qs in results for q in qs]
+    # suspended markets come with odds 0 or 1.00: they are not a price anyone can take
+    quotes = [q for qs in results for q in qs if q.odds and q.odds > 1.0]
     assign_player_keys(quotes)
     log.info("cycle: %d events, %d quotes from %s", len(events), len(quotes),
              ", ".join(f"{s.name}={len(evs)}" for s, evs in zip(sources, event_lists)))
