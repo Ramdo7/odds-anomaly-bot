@@ -89,51 +89,63 @@ def format_pick_alert(pk) -> str:
     return "\n".join(lines)
 
 
-def _split(blocks: list[list[str]], header: str, limit: int = 3800) -> list[str]:
-    """blocks: [match title, pick, pick, ...]; long lists go into several messages (Telegram: 4096)."""
-    msgs, cur = [], header
-    for block in blocks:
-        title, rows = block[0], block[1:]
-        part = "\n\n" + title
-        for row in rows:
+def _split(blocks: list, header: str, limit: int = 3600) -> list[tuple[str, list]]:
+    """blocks: [(match title, [(pick, text), ...])]; long lists go into several messages
+    (Telegram: 4096 characters). Returns [(text, [picks in that message])]."""
+    msgs, cur, cur_picks = [], header, []
+    for title, rows in blocks:
+        part, part_picks = "\n\n" + title, []
+        for pk, row in rows:
             if len(cur) + len(part) + len(row) + 1 > limit:
-                if part != "\n\n" + title:
-                    cur += part
-                msgs.append(cur)
-                cur, part = header + " (sigue)", "\n\n" + title + " (sigue)"
+                if part_picks:
+                    cur, cur_picks = cur + part, cur_picks + part_picks
+                msgs.append((cur, cur_picks))
+                cur, cur_picks = header + " (sigue)", []
+                part, part_picks = "\n\n" + title + " (sigue)", []
             part += "\n" + row
-        cur += part
-    msgs.append(cur)
+            part_picks.append(pk)
+        cur, cur_picks = cur + part, cur_picks + part_picks
+    msgs.append((cur, cur_picks))
     return msgs
 
 
 def format_pick_list(picks: list, title: str) -> list[str]:
     """/rachas: grouped by match; every pick shows fair odds vs each bookmaker and the stake."""
+    return [text for text, _ in format_pick_list_parts(picks, title)]
+
+
+def format_pick_list_parts(picks: list, title: str) -> list[tuple[str, list]]:
+    """Like format_pick_list, plus the picks of each message (for its "Apostado" buttons).
+    Picks are numbered 1, 2, 3... so that each button says which one it is."""
     if not picks:
-        return [f"{title}\nNo hay picks que cumplan los filtros."]
+        return [(f"{title}\nNo hay picks que cumplan los filtros.", [])]
     by_match: dict = {}
     for pk in sorted(picks, key=lambda x: (x.start, x.match_id, -x.ev)):
         by_match.setdefault(pk.match_id, []).append(pk)
     blocks = []
+    number = 0
     for items in by_match.values():
         first = items[0]
-        rows = [f"⚽ <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
-                f"{first.start.astimezone(MADRID):%H:%M}"]
+        title_row = (f"⚽ <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
+                     f"{first.start.astimezone(MADRID):%H:%M}")
+        rows = []
         for pk in items:
+            number += 1
+            pk.number = number
             icon = "⚠️" if pk.method == "outlier" else "🎯"
             mark = {True: " ✅", False: " 🪑"}.get(pk.lineup, "") if pk.scope == PLAYER else ""
             who = "otras casas" if pk.method == "outlier" else "modelo"
             rest = f" (resto: {others_text(pk)})" if pk.other_odds else " (solo esta casa)"
             streak = f" · racha {pk.hits}/{pk.n}" if pk.n else ""
-            rows.append(f"{icon} <b>{html.escape(bet_text(pk))}</b>{mark}\n"
+            rows.append((pk, f"{number}. {icon} <b>{html.escape(bet_text(pk))}</b>{mark}\n"
                         f"    Justa {odds(pk.est_odds)} ({who}) → <b>{book(pk.best_source)} {odds(pk.best_odds)}</b>"
                         f"{html.escape(rest)}\n"
-                        f"    EV {pct(pk.ev)} · apuesta <b>{eur(pk.stake)}</b>{streak}")
-        blocks.append(rows)
+                        f"    EV {pct(pk.ev)} · apuesta <b>{eur(pk.stake)}</b>{streak}"))
+        blocks.append((title_row, rows))
     n_out = sum(p.method == "outlier" for p in picks)
     header = (f"{title} — {len(picks) - n_out} picks del modelo"
               + (f" y {n_out} cuotas fuera de mercado" if n_out else "")
-              + "\n🎯 pick del modelo · ⚠️ cuota fuera de mercado")
+              + "\n🎯 pick del modelo · ⚠️ cuota fuera de mercado · 💸 pulsa el botón del que apuestes")
     return _split(blocks, header)
 
 
@@ -142,9 +154,41 @@ def keyboard(buttons: list) -> dict:
 
 
 def bet_buttons(pick_id: int, bet: bool) -> list:
+    """Button of an automatic alert."""
     if bet:
-        return [[("✅ Apostado · tocar para deshacer", f"unbet:{pick_id}")]]
-    return [[("💸 Apostado", f"bet:{pick_id}")]]
+        return [[("✅ Apostado (toca para deshacer)", f"unbet:{pick_id}")]]
+    return [[("💸 Lo he apostado", f"bet:{pick_id}")]]
+
+
+def list_buttons(items: list) -> list:
+    """/rachas: one button per pick. items: [(number, short text, pick id, already bet?)]"""
+    out = []
+    for number, short, pid, bet in items:
+        if pid is None:
+            continue
+        label = f"{number}. {short}"[:40]
+        out.append([(f"✅ {label}", f"unbet:{pid}") if bet else (f"💸 {label}", f"bet:{pid}")])
+    return out
+
+
+def toggle_button(keyboard: list, data: str) -> list:
+    """Flip the pressed button (💸 bet <-> ✅ unbet) and keep the rest of the keyboard as it was."""
+    action, _, pid = data.partition(":")
+    out = []
+    for row in keyboard or []:
+        new_row = []
+        for b in row:
+            text, cb = b.get("text", ""), b.get("callback_data", "")
+            if cb == data:
+                rest = text.split(" ", 1)[1] if " " in text else text
+                if rest.startswith("Lo he apostado") or rest.startswith("Apostado"):
+                    text, cb = ("✅ Apostado (toca para deshacer)", f"unbet:{pid}") if action == "bet" \
+                        else ("💸 Lo he apostado", f"bet:{pid}")
+                else:
+                    text, cb = (f"✅ {rest}", f"unbet:{pid}") if action == "bet" else (f"💸 {rest}", f"bet:{pid}")
+            new_row.append((text, cb))
+        out.append(new_row)
+    return out
 
 
 class Telegram:
@@ -197,7 +241,8 @@ class Telegram:
 
     async def poll_commands(self, handler, on_button=None) -> None:
         """Long-poll getUpdates forever: commands from our own chat go to handler(text),
-        button presses to on_button(data) -> (short answer, new buttons or None)."""
+        button presses to on_button(data, keyboard) -> (short answer, new buttons or None).
+        handler may return plain texts or (text, buttons) pairs."""
         offset = None
         while True:
             try:
@@ -217,7 +262,8 @@ class Telegram:
                     if cq:
                         cq_chat = str(((cq.get("message") or {}).get("chat") or {}).get("id"))
                         if cq_chat == str(self.chat_id) and on_button:
-                            answer, buttons = await on_button(cq.get("data") or "")
+                            keyboard = ((cq.get("message") or {}).get("reply_markup") or {}).get("inline_keyboard")
+                            answer, buttons = await on_button(cq.get("data") or "", keyboard)
                             await self.answer_callback(cq["id"], answer)
                             if buttons is not None:
                                 await self.edit_buttons(cq["message"]["message_id"], buttons)
@@ -228,7 +274,10 @@ class Telegram:
                     text = (msg.get("text") or "").strip()
                     if text.startswith("/"):
                         for reply in await handler(text):
-                            await self.send(reply)
+                            if isinstance(reply, tuple):
+                                await self.send(reply[0], reply[1] or None)
+                            else:
+                                await self.send(reply)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

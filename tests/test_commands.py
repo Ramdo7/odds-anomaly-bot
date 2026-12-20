@@ -25,12 +25,20 @@ def test_commands(tmp_path):
     state.picks = [pick(0, 2.40), pick(1, 2.00)]
     state.last_cycle = datetime.now(timezone.utc)
     state.quotes_by_source = {"codere": 600}
-    today = [re.sub(r"</?b>", "", m) for m in asyncio.run(handle("/rachas"))]
+    store = Store(str(tmp_path / "p.sqlite"))
+    store.track_picks(state.picks, "list")                 # the bot records every pick each cycle
+    handle = command_handler({"picks": {}, "calibration_path": str(tmp_path / "c.json")}, state, store)
+    replies = asyncio.run(handle("/rachas"))
+    today = [re.sub(r"</?b>", "", text) for text, _ in replies]
+    buttons = replies[0][1]
+    pid = store.pick_id("list", state.picks[0])
+    assert buttons == [[("💸 1. Real Sociedad 10+ remates", f"bet:{pid}")]]
+    assert "1. 🎯 Real Sociedad 10+ remates" in today[0]
     assert len(today) == 1 and "1 picks del modelo" in today[0]
     assert "Justa 1,60 (modelo) → Codere 2,40" in today[0] and "bwin 1,70" in today[0]
     assert "apuesta 15 €" in today[0] and "racha 17/20" in today[0]
     tomorrow = asyncio.run(handle("/manana@MiBot"))
-    assert "Codere 2,00" in tomorrow[0]
+    assert "Codere 2,00" in tomorrow[0][0]
     assert "codere 600" in asyncio.run(handle("/estado"))[0]
     assert "Balance" in asyncio.run(handle("/balance"))[0]
     assert "/rachas" in asyncio.run(handle("/start"))[0]

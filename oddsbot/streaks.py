@@ -101,6 +101,7 @@ class StreakPick:
     method: str = MODEL                              # MODEL or OUTLIER
     lineup: bool | None = None                       # players: True starter, False not, None unknown
     stake: float = 10.0
+    number: int = 0                                  # position in the last /rachas list
 
     @property
     def threshold(self) -> int:

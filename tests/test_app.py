@@ -259,7 +259,8 @@ def test_full_cycle(league, tmp_path, monkeypatch):
     preview = asyncio.run(runner.run_cycle(None, cfg, store, tg, dry_run=True, history=FakeHistory(snap), state=state))
     assert preview and tg.sent == [] and store.daily(mine=False)["pending"]["n"] == 0     # dry run: nothing stored
     sent = asyncio.run(runner.run_cycle(None, cfg, store, tg, history=FakeHistory(snap), state=state))
-    assert len(sent) == 1 and "PICK" in tg.sent[0] and tg.buttons[0][0][0][1].startswith("bet:")
+    assert len(sent) == 1 and "PICK" in tg.sent[0]
+    assert tg.buttons[0][0][0][1] == f"bet:{store.pick_id('list', sent[0])}"   # same pick as in /rachas
     assert store.daily(mine=False)["pending"]["n"] == 1
     asyncio.run(runner.run_cycle(None, cfg, store, tg, history=FakeHistory(snap), state=state))
     assert len(tg.sent) == 1                                                   # not sent twice
@@ -290,12 +291,29 @@ def test_button(tmp_path):
     from oddsbot.__main__ import button_handler
     store = Store(str(tmp_path / "p.sqlite"))
     pk = _pick(KICKOFF)
-    store.track_picks([pk], "push")
-    pid = store.pick_id("push", pk)
+    store.track_picks([pk], "list")
+    pid = store.pick_id("list", pk)
     answer, buttons = asyncio.run(button_handler(store)(f"bet:{pid}"))
-    assert "Apuntado" in answer and buttons == bet_buttons(pid, True)
+    assert "Apuntado: 15 € a 2.40" in answer and buttons == bet_buttons(pid, True) and store.is_bet(pid)
     assert asyncio.run(button_handler(store)(f"unbet:{pid}"))[1] == bet_buttons(pid, False)
+    assert not store.is_bet(pid)
     assert asyncio.run(button_handler(store)("rubbish"))[1] is None
+
+
+def test_list_buttons_toggle_only_the_pressed_one(tmp_path):
+    from oddsbot.__main__ import button_handler
+    from oddsbot.notify import list_buttons
+    store = Store(str(tmp_path / "p.sqlite"))
+    a, b = _pick(KICKOFF, sid=1), _pick(KICKOFF, sid=2)
+    store.track_picks([a, b], "list")
+    ia, ib = store.pick_id("list", a), store.pick_id("list", b)
+    kb = list_buttons([(1, "Real Betis 10+ remates", ia, False), (2, "Iñaki 1+ remates", ib, False)])
+    as_telegram = [[{"text": t, "callback_data": d} for t, d in row] for row in kb]   # what Telegram sends back
+    _, new = asyncio.run(button_handler(store)(f"bet:{ib}", as_telegram))
+    assert new == [[("💸 1. Real Betis 10+ remates", f"bet:{ia}")], [("✅ 2. Iñaki 1+ remates", f"unbet:{ib}")]]
+    assert store.is_bet(ib) and not store.is_bet(ia)
+    mine = store.daily(mine=True)
+    assert mine["pending"] == {"n": 1, "staked": 15.0}
 
 
 def test_models_are_cached(league, tmp_path):

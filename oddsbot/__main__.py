@@ -21,7 +21,8 @@ from datetime import datetime, timedelta, timezone
 from .config import load_config, load_dotenv
 from .history import History
 from .http import make_client
-from .notify import MADRID, Telegram, bet_buttons, format_pick_alert, format_pick_list
+from .notify import (MADRID, Telegram, bet_buttons, bet_text, format_pick_alert, format_pick_list,
+                     format_pick_list_parts, list_buttons, toggle_button)
 from .runner import BotState, build_sources, run_cycle
 from .storage import Store
 from .streaks import StreakSettings, is_alert, todays
@@ -98,21 +99,30 @@ def command_handler(cfg: dict, state: BotState, store: Store):
             today_picks = todays(state.picks, today)
             return format_daily(today, store, today_picks, [p for p in today_picks if is_alert(p, st)])
         day, label = (today, "hoy") if cmd in ("/rachas", "/hoy") else (today + timedelta(days=1), "mañana")
-        return format_pick_list(todays(state.picks, day), f"📋 <b>Picks de {label}</b>")
+        out = []
+        for text, picks in format_pick_list_parts(todays(state.picks, day), f"📋 <b>Picks de {label}</b>"):
+            items = []
+            for pk in picks:
+                pid = store.pick_id("list", pk)
+                items.append((pk.number, bet_text(pk), pid, store.is_bet(pid)))
+            out.append((text, list_buttons(items)))
+        return out
 
     return handle
 
 
 def button_handler(store: Store):
-    async def on_button(data: str):
+    async def on_button(data: str, keyboard: list | None = None):
         action, _, raw = data.partition(":")
         if action not in ("bet", "unbet") or not raw.isdigit():
             return "?", None
-        if store.mark_bet(int(raw), action == "bet") is None:
+        row = store.mark_bet(int(raw), action == "bet")
+        if row is None:
             return "Ese pick ya no existe", None
+        buttons = toggle_button(keyboard, data) if keyboard else bet_buttons(int(raw), action == "bet")
         if action == "bet":
-            return "Apuntado en tus apuestas ✅", bet_buttons(int(raw), True)
-        return "Quitado de tus apuestas", bet_buttons(int(raw), False)
+            return f"Apuntado: {row['stake']:g} € a {row['odds']:.2f} ✅", buttons
+        return "Quitado de tus apuestas", buttons
     return on_button
 
 

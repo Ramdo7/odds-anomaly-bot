@@ -191,8 +191,8 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
         if not is_alert(pk, st) or not store.should_push(pk):
             continue
         store.track_picks([pk], "push")
-        pid = store.pick_id("push", pk)
-        if await telegram.send(format_pick_alert(pk), bet_buttons(pid, False) if pid else None):
+        pid = store.pick_id("list", pk)          # the button marks the same pick as in /rachas
+        if await telegram.send(format_pick_alert(pk), bet_buttons(pid, store.is_bet(pid)) if pid else None):
             store.record_push(pk)
             sent.append(pk)
 

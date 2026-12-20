@@ -106,6 +106,12 @@ class Store:
         self.db.commit()
         return self.db.execute("SELECT rowid, * FROM picks WHERE rowid=?", (rowid,)).fetchone()
 
+    def is_bet(self, rowid: int | None) -> bool:
+        if rowid is None:
+            return False
+        row = self.db.execute("SELECT bet FROM picks WHERE rowid=?", (rowid,)).fetchone()
+        return bool(row and row["bet"])
+
     def pushed_player_picks(self, start: float, end: float) -> list[sqlite3.Row]:
         """Pushed player picks kicking off in [start, end] not yet checked against the line-up."""
         return self.db.execute(
