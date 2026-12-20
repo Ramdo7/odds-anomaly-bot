@@ -10,7 +10,7 @@ resend_hours: 12
 max_alerts_per_cycle: 10
 
 # Price anomalies between bookmakers (VALOR / ERROR PROBABLE alerts)
-anomalies: true
+anomalies: false
 
 # Picks: estimated probability of each event vs the best odds on offer
 streaks:
