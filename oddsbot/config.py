@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import os
-from dataclasses import fields
 from pathlib import Path
 
 import yaml
-
-from .detector import Thresholds
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -26,8 +23,6 @@ def load_config(path: str = "config.yaml") -> dict:
     cfg.setdefault("poll_seconds", 180)
     cfg.setdefault("lookahead_hours", 48)
     cfg.setdefault("sources", {"codere": True, "paf": True, "winamax": True, "bwin": True})
-    cfg.setdefault("db_path", os.environ.get("DB_PATH", "data/oddsbot.sqlite"))
-    known = {f.name for f in fields(Thresholds)}
-    cfg["thresholds_obj"] = Thresholds(**{k: v for k, v in (cfg.get("thresholds") or {}).items()
-                                           if k in known})
+    cfg.setdefault("db_path", os.environ.get("DB_PATH", "data/picks.sqlite"))
+    cfg.setdefault("league", {"name": "LaLiga", "espn": "esp.1"})
     return cfg

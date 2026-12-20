@@ -1,9 +1,12 @@
 """bwin (bwin.es) — CDS API. Needs the public access id the website uses.
 
 Get it once from the browser console on bwin.es:  clientConfig.msConnection.pushAccessId
-and put it in BWIN_ACCESS_ID. bwin's "faltas" player market ("Jugador - Total de faltas")
-counts fouls committed + fouls won: Boyé 3+ at 1.35 when Paf paid 2.90 for 3+ committed and
-Gonzalo Villar (midfielder) 3+ at 2.00 (checked on the website, 20/12/2026).
+and put it in BWIN_ACCESS_ID.
+
+bwin's "faltas" player market ("Jugador - Total de faltas") is NOT used: compared player by player
+with Paf's fouls committed (Chelsea - Aston Villa, 20/12/2026) it matches neither "committed"
+(Buendía 3+ at 2.30 when Paf paid 2.05 for 2+ committed) nor "committed + won" (Cash 3+ at 2.65
+when Paf paid 2.35 for 3+ committed). Reading it either way produced false picks of +50/+150 % EV.
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ import os
 import re
 from datetime import datetime
 
-from ..models import (CARDS, CORNERS, FOULS_TOTAL, MATCH, OVER, PLAYER, SAVES, SHOTS, SHOTS_ON_TARGET,
+from ..models import (CARDS, CORNERS, MATCH, OVER, PLAYER, SAVES, SHOTS, SHOTS_ON_TARGET,
                       TACKLES, TEAM, Event, Quote)
 from ..names import pick_team
 from .base import Source, parse_over_under, parse_plus
@@ -19,7 +22,7 @@ from .base import Source, parse_over_under, parse_plus
 BASE = "https://www.bwin.es/cds-api/bettingoffer"
 
 _PLAYER = re.compile(r"^(\d+) o más (entradas|faltas|tiros a portería|tiros)$")
-_PLAYER_STAT = {"entradas": TACKLES, "faltas": FOULS_TOTAL,
+_PLAYER_STAT = {"entradas": TACKLES, "faltas": None,        # ambiguous: skipped (see above)
                 "tiros a portería": SHOTS_ON_TARGET, "tiros": SHOTS}
 _TEAM_SHOTS = re.compile(r"^(.+): (Tiros a portería|Tiros|Paradas del portero)$")
 _TEAM_CORNERS = re.compile(r"^(.+) - Total de (córners|tarjetas)$")
@@ -68,6 +71,8 @@ def parse_fixture(src: Source, event: Event, data: dict) -> list[Quote]:
         m = _PLAYER.match(name)
         if m:
             line = int(m.group(1)) - 0.5
+            if _PLAYER_STAT[m.group(2)] is None:
+                continue
             for player, price in opts:
                 quotes.append(src.quote(event, _PLAYER_STAT[m.group(2)], PLAYER, player, line,
                                         OVER, price, name))

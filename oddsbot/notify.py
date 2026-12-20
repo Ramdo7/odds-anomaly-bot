@@ -5,177 +5,136 @@ import asyncio
 import html
 import logging
 import os
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from curl_cffi.requests import AsyncSession
 
-from .detector import ERROR, Alert
-from .models import MATCH, PLAYER, STAT_LABELS_ES, UNDER
+from .models import PLAYER, STAT_LABELS_ES
 
 log = logging.getLogger(__name__)
 MADRID = ZoneInfo("Europe/Madrid")
-
-SOURCE_NAMES = {"codere": "Codere", "paf": "Paf", "winamax": "Winamax", "bwin": "bwin", "888sport": "888sport"}
-GROUP_NAMES = {"codere": "Codere/Sportium", "kambi": "Paf", "winamax": "Winamax", "bwin": "bwin",
-               "888sport": "888sport"}
+SOURCE_NAMES = {"codere": "Codere", "paf": "Paf", "winamax": "Winamax", "bwin": "bwin"}
+DAYS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
 
 
-def selection_text(a: Alert) -> str:
-    q = a.quote
-    stat = STAT_LABELS_ES.get(q.stat, q.stat)
-    if q.side == UNDER:
-        cond = f"menos de {q.line:g} {stat}"
-    elif q.line % 1 == 0.5:
-        cond = f"{q.threshold}+ {stat}"
-    else:
-        cond = f"más de {q.line:g} {stat}"
-    if q.scope == PLAYER:
-        who = q.subject
-    elif q.scope == MATCH:
-        who = "Partido"
-    else:
-        who = q.event.home if q.subject == "home" else q.event.away
-    return f"{who} — {cond}"
-
-
-def format_alert(a: Alert) -> str:
-    q = a.quote
-    head = "🔴 <b>ERROR PROBABLE</b>" if a.level == ERROR else "🟢 <b>VALOR</b>"
-    kickoff = q.event.start.astimezone(MADRID).strftime("%d/%m %H:%M")
-    src = SOURCE_NAMES.get(q.source, q.source)
-    if q.source == "codere":
-        src += " (seguramente también Sportium y Marcaapuestas)"
-    refs = []
-    for g, p in sorted(a.refs.items(), key=lambda kv: kv[0]):
-        price = a.ref_prices.get(g)
-        txt = f"{GROUP_NAMES.get(g, g)}: justa {1 / p:.2f}"
-        if price:
-            txt += f" (paga {price:.2f})"
-        refs.append(txt)
-    lines = [
-        f"{head} · EV {a.ev:+.0%}",
-        f"⚽ {html.escape(q.event.home)} - {html.escape(q.event.away)} · {kickoff}",
-        f"🎯 {html.escape(selection_text(a))}",
-        f"💰 Cuota <b>{q.odds:.2f}</b> en {html.escape(src)}",
-        f"📐 Cuota justa {a.fair_odds:.2f} ({a.fair_p:.0%}): la más prudente de {len(a.refs)} fuente(s)",
-        "📊 " + " · ".join(html.escape(r) for r in refs),
-    ]
-    if a.level == ERROR:
-        lines.append("⚠️ Diferencia muy grande: riesgo de anulación por error palpable.")
-    return "\n".join(lines)
-
-
-def _num(x: float) -> str:
+def odds(x: float) -> str:
+    """1.7 -> '1,70'"""
     return f"{x:.2f}".replace(".", ",")
 
 
-def _streak_cond(pk) -> str:
-    stat = STAT_LABELS_ES.get(pk.stat, pk.stat)
-    return f"{pk.threshold}+ {stat}" if pk.line % 1 == 0.5 else f"más de {pk.line:g} {stat}"
+def eur(x: float, sign: bool = False) -> str:
+    """15 -> '15 €', 23.5 -> '23,50 €'; sign=True -> '+23,50 €' / '−10 €'"""
+    txt = f"{abs(x):.2f}".replace(".", ",").removesuffix(",00")
+    if sign:
+        return f"{'+' if x >= 0 else '−'}{txt} €"
+    return f"{txt} €"
 
 
-def _pct(p: float) -> str:
-    return f"{p:.0%}".replace("%", " %")
+def pct(x: float) -> str:
+    return f"{x:+.0%}".replace("%", " %")
 
 
-LEAGUE_FLAGS = {"esp.1": "🇪🇸", "eng.1": "🏴", "ita.1": "🇮🇹", "ger.1": "🇩🇪", "fra.1": "🇫🇷"}
+def kickoff(dt: datetime) -> str:
+    local = dt.astimezone(MADRID)
+    return f"{DAYS[local.weekday()]} {local:%d/%m %H:%M}"
 
 
-def suggested_stake(p: float, odds: float, staking: dict | None) -> tuple[float, float] | None:
-    """Fractional Kelly: (amount, fraction of the bankroll), or None if staking is off / no edge."""
-    if not staking or not staking.get("bankroll"):
-        return None
-    edge = p * odds - 1
-    if edge <= 0 or odds <= 1:
-        return None
-    frac = edge / (odds - 1) * staking.get("kelly_fraction", 0.25)
-    frac = min(frac, staking.get("max_stake_pct", 0.03))
-    return round(staking["bankroll"] * frac, 2), frac
+def bet_text(pk) -> str:
+    """'Real Betis 14+ remates' / 'Oyarzabal 1+ remates a puerta'"""
+    return f"{pk.subject} {pk.threshold}+ {STAT_LABELS_ES.get(pk.stat, pk.stat)}"
+
+
+def book(source: str) -> str:
+    return SOURCE_NAMES.get(source, source)
+
+
+def others_text(pk) -> str:
+    return " · ".join(f"{book(s)} {odds(o)}" for s, o in sorted(pk.other_odds.items(), key=lambda kv: -kv[1]))
 
 
 def lineup_text(pk) -> str:
-    if getattr(pk, "lineup", None) is True:
+    if pk.scope != PLAYER:
+        return ""
+    if pk.lineup is True:
         return "✅ Titular"
-    if getattr(pk, "lineup", None) is False:
+    if pk.lineup is False:
         return "🪑 NO es titular (si no juega, la apuesta se anula)"
     return ""
 
 
-def format_streak_alert(pk, staking: dict | None = None) -> str:
-    kickoff = pk.start.astimezone(MADRID).strftime("%d/%m %H:%M")
-    src = SOURCE_NAMES.get(pk.best_source, pk.best_source)
-    others = " · ".join(f"{SOURCE_NAMES.get(s, s)} {_num(o)}" for s, o in
-                        sorted(pk.other_odds.items(), key=lambda kv: -kv[1]))
-    head = "🔥 <b>RACHA</b>" if pk.method == "streak" else "📌 <b>PICK</b>"
-    flag = LEAGUE_FLAGS.get(getattr(pk, "league", None) or "", "⚽")
+def format_pick_alert(pk) -> str:
+    """Automatic Telegram alert for one pick."""
+    outlier = pk.method == "outlier"
+    head = "⚠️ <b>CUOTA FUERA DE MERCADO</b>" if outlier else "🎯 <b>PICK</b>"
     lines = [
-        f"{head} · EV {pk.ev:+.0%}",
-        f"{flag} {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff}",
-        f"🎯 <b>{html.escape(pk.subject)}</b> — {html.escape(_streak_cond(pk))}",
+        f"{head} · EV {pct(pk.ev)}",
+        f"<b>{html.escape(bet_text(pk))}</b>",
+        f"⚽ {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff(pk.start)}",
     ]
     if lineup_text(pk):
         lines.append(lineup_text(pk))
-    lines.append(f"📈 Racha: {pk.hits}/{pk.n} últimos partidos · {pk.run} seguidos")
-    if pk.method == "model":
-        exp = f" (media esperada {pk.expected:.1f})".replace(".", ",") if pk.expected else ""
-        p_model = pk.p_model if pk.p_model is not None else pk.p
-        lines.append(f"🧮 Modelo{exp}: {_pct(p_model)}")
-        if pk.p_market is not None and abs(pk.p - p_model) > 1e-9:
-            lines.append(f"🏦 Otras casas: {_pct(pk.p_market)} → mezcla {_pct(pk.p)}")
-        streak = f" (racha pura diría {_num(1 / pk.p_streak)})" if pk.p_streak else ""
-        lines.append(f"📐 Cuota estimada {_num(pk.est_odds)}{streak}")
+    lines.append(f"💰 Apuesta <b>{eur(pk.stake)}</b> en {book(pk.best_source)} a <b>{odds(pk.best_odds)}</b>")
+    if outlier:
+        lines.append(f"📐 Cuota justa según las otras casas: <b>{odds(pk.est_odds)}</b>")
+        if pk.p_model:
+            lines.append(f"🧮 Según el modelo: {odds(1 / pk.p_model)}")
     else:
-        lines.append(f"📐 Cuota estimada {_num(pk.est_odds)} ({pk.p:.0%})")
-    lines.append(f"💰 Mejor cuota <b>{_num(pk.best_odds)}</b> en {html.escape(src)}")
-    if others:
-        lines.append(f"📊 Resto: {html.escape(others)}")
-    stake = suggested_stake(pk.p, pk.best_odds, staking)
-    if stake:
-        pct = f"{stake[1]:.1%}".replace(".", ",")
-        lines.append(f"💶 Importe sugerido: <b>{_num(stake[0])} €</b> ({pct} de tu banca)")
-    if pk.method == "streak":
-        lines.append("ℹ️ Estimación por racha: no tiene en cuenta rival ni campo.")
+        lines.append(f"📐 Cuota justa según el modelo: <b>{odds(pk.est_odds)}</b>")
+    if pk.other_odds:
+        lines.append(f"📊 Otras casas: {html.escape(others_text(pk))}")
+    if pk.n:
+        exp = f" · media esperada {pk.expected:.1f}".replace(".", ",") if pk.expected else ""
+        lines.append(f"📈 Racha: {pk.hits}/{pk.n} ({pk.run} seguidos){exp}")
     return "\n".join(lines)
 
 
-def format_streak_list(picks, title: str, max_len: int = 3800) -> list[str]:
-    """One or more messages (Telegram limit is 4096 characters), grouped by match."""
+def _split(blocks: list[list[str]], header: str, limit: int = 3800) -> list[str]:
+    """blocks: [match title, pick, pick, ...]; long lists go into several messages (Telegram: 4096)."""
+    msgs, cur = [], header
+    for block in blocks:
+        title, rows = block[0], block[1:]
+        part = "\n\n" + title
+        for row in rows:
+            if len(cur) + len(part) + len(row) + 1 > limit:
+                if part != "\n\n" + title:
+                    cur += part
+                msgs.append(cur)
+                cur, part = header + " (sigue)", "\n\n" + title + " (sigue)"
+            part += "\n" + row
+        cur += part
+    msgs.append(cur)
+    return msgs
+
+
+def format_pick_list(picks: list, title: str) -> list[str]:
+    """/rachas: grouped by match; every pick shows fair odds vs each bookmaker and the stake."""
     if not picks:
-        return [f"{title}\nNo hay sucesos que cumplan el filtro."]
+        return [f"{title}\nNo hay picks que cumplan los filtros."]
     by_match: dict = {}
     for pk in sorted(picks, key=lambda x: (x.start, x.match_id, -x.ev)):
         by_match.setdefault(pk.match_id, []).append(pk)
     blocks = []
     for items in by_match.values():
         first = items[0]
-        flag = LEAGUE_FLAGS.get(getattr(first, "league", None) or "", "⚽")
-        head = (f"{flag} <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
-                f"{first.start.astimezone(MADRID):%H:%M}")
-        rows = []
+        rows = [f"⚽ <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
+                f"{first.start.astimezone(MADRID):%H:%M}"]
         for pk in items:
-            model = f" · mod {pk.p:.0%}" if pk.method == "model" else ""
-            mark = {True: " ✅", False: " 🪑"}.get(getattr(pk, "lineup", None), "")
-            rows.append(f"• {html.escape(pk.subject)}{mark} {html.escape(_streak_cond(pk))} — {pk.hits}/{pk.n}{model}"
-                        f" · est {_num(pk.est_odds)} · {html.escape(SOURCE_NAMES.get(pk.best_source, pk.best_source))}"
-                        f" {_num(pk.best_odds)} · <b>EV {pk.ev:+.0%}</b>")
-        blocks.append("\n".join([head, *rows]))
-    messages, current = [], f"{title} — {len(picks)} sucesos"
-
-    def add(piece: str, sep: str) -> None:
-        nonlocal current
-        if len(current) + len(sep) + len(piece) > max_len:
-            messages.append(current)
-            current = piece
-        else:
-            current += sep + piece
-
-    for b in blocks:
-        head, *rows = b.split("\n")
-        add(head, "\n\n")
-        for row in rows:          # a single match can have more rows than fit in one message
-            add(row, "\n")
-    messages.append(current)
-    return messages
+            icon = "⚠️" if pk.method == "outlier" else "🎯"
+            mark = {True: " ✅", False: " 🪑"}.get(pk.lineup, "") if pk.scope == PLAYER else ""
+            who = "otras casas" if pk.method == "outlier" else "modelo"
+            rest = f" (resto: {others_text(pk)})" if pk.other_odds else " (solo esta casa)"
+            streak = f" · racha {pk.hits}/{pk.n}" if pk.n else ""
+            rows.append(f"{icon} <b>{html.escape(bet_text(pk))}</b>{mark}\n"
+                        f"    Justa {odds(pk.est_odds)} ({who}) → <b>{book(pk.best_source)} {odds(pk.best_odds)}</b>"
+                        f"{html.escape(rest)}\n"
+                        f"    EV {pct(pk.ev)} · apuesta <b>{eur(pk.stake)}</b>{streak}")
+        blocks.append(rows)
+    n_out = sum(p.method == "outlier" for p in picks)
+    header = (f"{title} — {len(picks) - n_out} picks del modelo"
+              + (f" y {n_out} cuotas fuera de mercado" if n_out else "")
+              + "\n🎯 pick del modelo · ⚠️ cuota fuera de mercado")
+    return _split(blocks, header)
 
 
 def keyboard(buttons: list) -> dict:
@@ -229,10 +188,10 @@ class Telegram:
     async def set_commands(self) -> None:
         await self.client.post(f"https://api.telegram.org/bot{self.token}/setMyCommands", json={
             "commands": [
-                {"command": "rachas", "description": "Sucesos de hoy con EV >= +10 %"},
-                {"command": "manana", "description": "Sucesos de mañana con EV >= +10 %"},
-                {"command": "balance", "description": "Aciertos, beneficio y CLV de los picks ya jugados"},
-                {"command": "resumen", "description": "Resumen de ayer y picks de hoy"},
+                {"command": "rachas", "description": "Picks de hoy: cuota justa, cuota de cada casa e importe"},
+                {"command": "manana", "description": "Picks de mañana"},
+                {"command": "balance", "description": "Ganancias y pérdidas de cada día en euros"},
+                {"command": "resumen", "description": "Resultados de ayer y picks de hoy"},
                 {"command": "estado", "description": "Estado del bot"},
             ]})
 

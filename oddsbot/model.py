@@ -52,9 +52,10 @@ class ModelSettings:
 
     @classmethod
     def from_cfg(cls, cfg: dict) -> "ModelSettings":
-        s = (cfg.get("streaks") or {}).get("model") or {}
+        s = cfg.get("model") or (cfg.get("streaks") or {}).get("model") or {}
         out = cls(**{k: v for k, v in s.items() if k in cls.__dataclass_fields__})
-        out.player_min_minutes = (cfg.get("streaks") or {}).get("player_min_minutes", out.player_min_minutes)
+        picks = cfg.get("picks") or cfg.get("streaks") or {}
+        out.player_min_minutes = picks.get("player_min_minutes", out.player_min_minutes)
         return out
 
 

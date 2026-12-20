@@ -321,8 +321,10 @@ class History:
         if self._snap is not None and self._snap_version == self.version:
             return self._snap
         snap = Snapshot()
+        marks = ",".join("?" * len(self.leagues))
         for r in self.db.execute("SELECT event_id, ts, home_id, home_name, away_id, away_name, league "
-                                 "FROM hist_matches ORDER BY ts"):
+                                 f"FROM hist_matches WHERE COALESCE(league, 'esp.1') IN ({marks}) ORDER BY ts",
+                                 self.leagues):
             snap.team_names[r["home_id"]] = r["home_name"]
             snap.team_names[r["away_id"]] = r["away_name"]
             league = r["league"] or "esp.1"
@@ -332,6 +334,8 @@ class History:
         for r in self.db.execute("SELECT * FROM hist_team ORDER BY ts DESC"):
             row = dict(r)
             m = snap.matches.get(r["event_id"])
+            if not m:
+                continue                      # a league this bot does not follow
             if m:     # venue, opponent and league, used by the situational model
                 row["is_home"] = r["team_id"] == m["home_id"]
                 row["opp"] = m["away_id"] if row["is_home"] else m["home_id"]
@@ -339,6 +343,8 @@ class History:
             snap.team_series[r["team_id"]].append(row)
             snap.team_match[(r["event_id"], r["team_id"])] = row
         for r in self.db.execute("SELECT * FROM hist_player ORDER BY ts DESC"):
+            if r["event_id"] not in snap.matches:
+                continue
             row = dict(r)
             snap.player_rows[r["player_id"]].append(row)
             snap.event_players[r["event_id"]].append(row)

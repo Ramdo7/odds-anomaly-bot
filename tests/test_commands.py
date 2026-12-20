@@ -1,31 +1,38 @@
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 from oddsbot.__main__ import command_handler
 from oddsbot.notify import MADRID, Telegram
 from oddsbot.runner import BotState
+from oddsbot.storage import Store
 from oddsbot.streaks import StreakPick
 
 
-def pick(days_ahead: int, ev_odds: float) -> StreakPick:
+def pick(days_ahead: int, best: float) -> StreakPick:
     start = datetime.now(MADRID).replace(hour=21, minute=0, second=0, microsecond=0) + timedelta(days=days_ahead)
     return StreakPick("sr:1", "FC Barcelona", "Real Sociedad", start.astimezone(timezone.utc), "team",
-                      "Real Sociedad", "shots", 9.5, 17, 20, 4, 19 / 24, ev_odds, "codere")
+                      "Real Sociedad", "shots", 9.5, 17, 20, 4, 0.625, best, "codere",
+                      other_odds={"bwin": 1.70, "paf": 1.65}, home_id=1, away_id=2, subject_id=2, stake=15)
 
 
-def test_commands():
+def test_commands(tmp_path):
     state = BotState()
-    handle = command_handler({"streaks": {}}, state)
+    handle = command_handler({"picks": {}, "calibration_path": str(tmp_path / "c.json")}, state,
+                             Store(str(tmp_path / "p.sqlite")))
     assert "primer ciclo" in asyncio.run(handle("/rachas"))[0]
-    state.picks = [pick(0, 2.40), pick(0, 1.20), pick(1, 2.00)]   # 1.20 -> EV -5 %: hidden
+    state.picks = [pick(0, 2.40), pick(1, 2.00)]
     state.last_cycle = datetime.now(timezone.utc)
     state.quotes_by_source = {"codere": 600}
-    today = asyncio.run(handle("/rachas"))
-    assert len(today) == 1 and "1 sucesos" in today[0] and "EV +90%" in today[0]
+    today = [re.sub(r"</?b>", "", m) for m in asyncio.run(handle("/rachas"))]
+    assert len(today) == 1 and "1 picks del modelo" in today[0]
+    assert "Justa 1,60 (modelo) → Codere 2,40" in today[0] and "bwin 1,70" in today[0]
+    assert "apuesta 15 €" in today[0] and "racha 17/20" in today[0]
     tomorrow = asyncio.run(handle("/manana@MiBot"))
-    assert "EV +58%" in tomorrow[0]
+    assert "Codere 2,00" in tomorrow[0]
     assert "codere 600" in asyncio.run(handle("/estado"))[0]
+    assert "Balance" in asyncio.run(handle("/balance"))[0]
     assert "/rachas" in asyncio.run(handle("/start"))[0]
 
 

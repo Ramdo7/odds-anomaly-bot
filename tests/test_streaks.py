@@ -1,13 +1,12 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from oddsbot.history import History, current_season, parse_summary, player_minutes
 from oddsbot.models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, OVER, PLAYER, SAVES, SHOTS, TEAM,
                             Event, Quote)
 from oddsbot.names import same_player
-from oddsbot.notify import format_streak_alert, format_streak_list
 from oddsbot.sources import bwin, paf
-from oddsbot.streaks import StreakSettings, compute, count, todays
+from oddsbot.streaks import count
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
 KICKOFF = datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc)   # 21:00 Madrid
@@ -135,59 +134,6 @@ def q(source, scope, subject, stat, line, odds, home="FC Barcelona", away="Real 
                  subject_key=subject.lower(), line=line, side=OVER, odds=odds)
 
 
-def test_real_sociedad_10_shots_like_the_channel():
-    quotes = [q("codere", TEAM, "away", SHOTS, 9.5, 2.40), q("bwin", TEAM, "away", SHOTS, 9.5, 2.30),
-              q("paf", TEAM, "away", SHOTS, 9.5, 2.10, home="Barcelona", away="Real Sociedad")]
-    picks = compute(quotes, Snap(), StreakSettings(method="streak"), NOW)
-    assert len(picks) == 1
-    pk = picks[0]
-    assert (pk.subject, pk.hits, pk.n, pk.run) == ("Real Sociedad", 17, 20, 4)
-    assert abs(pk.est_odds - 24 / 19) < 1e-9                 # 1.26, same as the channel's 1.24-1.27
-    assert pk.best_source == "codere" and abs(pk.ev - (2.40 * 19 / 24 - 1)) < 1e-9   # +90 %
-    msg = format_streak_alert(pk)
-    assert "10+ remates" in msg and "17/20" in msg and "4 seguidos" in msg and "2,40" in msg
-
-
-def test_player_only_counts_60_minute_matches_and_name_variants():
-    quotes = [q("bwin", PLAYER, "Oyarzabal, Mikel", FOULS_WON, 1.5, 1.60),
-              q("winamax", PLAYER, "M. Oyarzabal", FOULS_WON, 1.5, 1.55)]
-    picks = compute(quotes, Snap(), StreakSettings(method="streak"), NOW)
-    assert len(picks) == 1
-    pk = picks[0]
-    assert (pk.hits, pk.n) == (14, 18) and pk.best_odds == 1.60
-
-
-def test_rare_events_are_not_streaks():
-    # Athletic 26+ shots happened 1/20 (5 %); smoothing would say 12.5 % -> fake EV at 14.00
-    quotes = [q("bwin", TEAM, "away", SHOTS, 13.5, 14.0)]        # Real Sociedad 14+: 0/20 in Snap
-    assert compute(quotes, Snap(), StreakSettings(method="streak"), NOW) == []
-    assert compute(quotes, Snap(), StreakSettings(method="streak", min_hit_rate=0.0, max_odds=15), NOW)   # only the filter removes it
-
-
-def test_filters_and_daily_list():
-    st = StreakSettings(method="streak", min_hit_rate=0.0, best_line_only=False)
-    quotes = [q("codere", TEAM, "away", SHOTS, 9.5, 2.40),
-              q("codere", TEAM, "home", CORNERS, 3.5, 1.05),        # below min odds
-              q("codere", TEAM, "away", SHOTS, 13.5, 3.00)]          # 0/20 -> negative EV
-    picks = compute(quotes, Snap(), st, NOW)
-    assert {p.line for p in picks} == {9.5, 13.5}
-    day = KICKOFF.astimezone().date()
-    listed = todays(picks, picks[0].local_date(), st.list_min_ev)
-    assert [p.line for p in listed] == [9.5]
-    assert todays(picks, day + timedelta(days=5), st.list_min_ev) == []
-    msgs = format_streak_list(listed, "Rachas de hoy")
-    assert len(msgs) == 1 and "FC Barcelona - Real Sociedad" in msgs[0] and "EV +90%" in msgs[0]
-    assert "No hay sucesos" in format_streak_list([], "Rachas")[0]
-    long = format_streak_list(listed * 200, "Rachas", max_len=1000)
-    assert len(long) > 1 and all(len(m) <= 1100 for m in long)
-
-
-def test_past_matches_are_ignored():
-    late = NOW + timedelta(days=1)
-    picks = compute([q("codere", TEAM, "away", SHOTS, 9.5, 2.40)], Snap(), StreakSettings(method="streak"), late)
-    assert picks == []
-
-
 # ---------------------------------------------------------------- names and card markets
 def test_name_variants():
     assert same_player("López, Unai", "Unai López")
@@ -216,26 +162,6 @@ def test_card_markets_are_parsed():
 
 
 # ---------------------------------------------------------------- saves and team fouls
-def test_goalkeeper_streak_uses_team_saves_and_team_fouls():
-    snap = Snap()
-    # Remiro (id 9) played 20 matches; Real Sociedad made 3+ saves in 15 of them
-    saves = [4, 3, 5, 3, 2] * 4
-    snap.team_series[2824] = [{SHOTS: 11, CORNERS: 5, CARDS: 2, FOULS_COMMITTED: f, SAVES: sv, "event_id": i}
-                              for i, (f, sv) in enumerate(zip([14, 12, 9, 13, 15] * 4, saves))]
-    snap.team_match = {(i, 2824): row for i, row in enumerate(snap.team_series[2824])}
-    snap.player_rows[9] = [{"minutes": 90, "event_id": i, "team_id": 2824, SAVES: 1} for i in range(20)]
-    snap.player_names[9] = "Álex Remiro"
-    snap.team_players[2824] = {3, 9}
-    quotes = [q("codere", PLAYER, "Álex Remiro", SAVES, 2.5, 2.10),        # Codere "3+ Paradas del Portero"
-              q("paf", TEAM, "away", FOULS_COMMITTED, 11.5, 2.00)]          # 12+ fouls: 16/20
-    picks = {p.stat: p for p in compute(quotes, snap, StreakSettings(method="streak"), NOW)}
-    gk = picks[SAVES]
-    assert (gk.subject, gk.hits, gk.n) == ("Álex Remiro", 16, 20)       # team saves, not ESPN's GK figure
-    fouls = picks[FOULS_COMMITTED]
-    assert (fouls.hits, fouls.n) == (16, 20)
-    assert "3+ paradas" in format_streak_alert(gk)
-
-
 def test_saves_markets_in_each_bookmaker():
     from oddsbot.sources import codere
     ev = Event("codere", "1", "Deportivo La Coruña", "Real Madrid", KICKOFF)

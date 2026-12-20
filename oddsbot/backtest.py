@@ -13,15 +13,15 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .model import ModelSet, ModelSettings, player_stat
-from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_TOTAL, FOULS_WON, SAVES, SHOTS,
+from .model import ModelSet, ModelSettings
+from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, SHOTS,
                      SHOTS_ON_TARGET, STAT_LABELS_ES)
 from .streaks import StreakSettings, count, player_values, team_values
 
 TEAM_LINES = {SHOTS: range(7, 19), SHOTS_ON_TARGET: range(2, 9), CORNERS: range(2, 9),
-              CARDS: range(1, 6), FOULS_COMMITTED: range(8, 17), SAVES: range(1, 7)}
+              CARDS: range(1, 6), FOULS_COMMITTED: range(8, 17)}
 PLAYER_LINES = {SHOTS: range(1, 5), SHOTS_ON_TARGET: range(1, 4), FOULS_WON: range(1, 5),
-                FOULS_COMMITTED: range(1, 4), FOULS_TOTAL: range(1, 6)}
+                FOULS_COMMITTED: range(1, 4)}
 BINS = [(0.0, 0.2), (0.2, 0.4), (0.4, 0.5), (0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
 
 
@@ -118,7 +118,7 @@ def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
                         continue
                     for k in lines:
                         hits, _ = count(values, k)
-                        p_streak = (hits + st.prior_hits) / (len(values) + st.prior_hits + st.prior_misses)
+                        p_streak = (hits + 2) / (len(values) + 4)
                         rep.add("equipos", stat, p_streak, tm.prob(stat, team, opp, home, k),
                                 int(row[stat] >= k), hits / len(values) >= st.min_hit_rate,
                                 hits / len(values) <= 0.2)
@@ -133,10 +133,10 @@ def run(snap, st: StreakSettings | None = None, ms: ModelSettings | None = None,
                     values = player_values(snap, prow["player_id"], stat, st, before=cutoff)
                     if len(values) < st.player_min_games:
                         continue
-                    actual = player_stat(prow, stat)
+                    actual = prow.get(stat) or 0
                     for k in lines:
                         hits, _ = count(values, k)
-                        p_streak = (hits + st.prior_hits) / (len(values) + st.prior_hits + st.prior_misses)
+                        p_streak = (hits + 2) / (len(values) + 4)
                         p_model = models.players.prob(stat, prow["player_id"], team, opp, home, k, tm)
                         rep.add("jugadores", stat, p_streak, p_model, int(actual >= k),
                                 hits / len(values) >= st.min_hit_rate, hits / len(values) <= 0.2)
