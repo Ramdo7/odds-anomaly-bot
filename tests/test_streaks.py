@@ -138,7 +138,7 @@ def q(source, scope, subject, stat, line, odds, home="FC Barcelona", away="Real 
 def test_real_sociedad_10_shots_like_the_channel():
     quotes = [q("codere", TEAM, "away", SHOTS, 9.5, 2.40), q("bwin", TEAM, "away", SHOTS, 9.5, 2.30),
               q("paf", TEAM, "away", SHOTS, 9.5, 2.10, home="Barcelona", away="Real Sociedad")]
-    picks = compute(quotes, Snap(), StreakSettings(), NOW)
+    picks = compute(quotes, Snap(), StreakSettings(method="streak"), NOW)
     assert len(picks) == 1
     pk = picks[0]
     assert (pk.subject, pk.hits, pk.n, pk.run) == ("Real Sociedad", 17, 20, 4)
@@ -151,7 +151,7 @@ def test_real_sociedad_10_shots_like_the_channel():
 def test_player_only_counts_60_minute_matches_and_name_variants():
     quotes = [q("bwin", PLAYER, "Oyarzabal, Mikel", FOULS_WON, 1.5, 1.60),
               q("winamax", PLAYER, "M. Oyarzabal", FOULS_WON, 1.5, 1.55)]
-    picks = compute(quotes, Snap(), StreakSettings(), NOW)
+    picks = compute(quotes, Snap(), StreakSettings(method="streak"), NOW)
     assert len(picks) == 1
     pk = picks[0]
     assert (pk.hits, pk.n) == (14, 18) and pk.best_odds == 1.60
@@ -160,12 +160,12 @@ def test_player_only_counts_60_minute_matches_and_name_variants():
 def test_rare_events_are_not_streaks():
     # Athletic 26+ shots happened 1/20 (5 %); smoothing would say 12.5 % -> fake EV at 14.00
     quotes = [q("bwin", TEAM, "away", SHOTS, 13.5, 14.0)]        # Real Sociedad 14+: 0/20 in Snap
-    assert compute(quotes, Snap(), StreakSettings(), NOW) == []
-    assert compute(quotes, Snap(), StreakSettings(min_hit_rate=0.0), NOW)   # only the filter removes it
+    assert compute(quotes, Snap(), StreakSettings(method="streak"), NOW) == []
+    assert compute(quotes, Snap(), StreakSettings(method="streak", min_hit_rate=0.0, max_odds=15), NOW)   # only the filter removes it
 
 
 def test_filters_and_daily_list():
-    st = StreakSettings(min_hit_rate=0.0)
+    st = StreakSettings(method="streak", min_hit_rate=0.0, best_line_only=False)
     quotes = [q("codere", TEAM, "away", SHOTS, 9.5, 2.40),
               q("codere", TEAM, "home", CORNERS, 3.5, 1.05),        # below min odds
               q("codere", TEAM, "away", SHOTS, 13.5, 3.00)]          # 0/20 -> negative EV
@@ -184,7 +184,7 @@ def test_filters_and_daily_list():
 
 def test_past_matches_are_ignored():
     late = NOW + timedelta(days=1)
-    picks = compute([q("codere", TEAM, "away", SHOTS, 9.5, 2.40)], Snap(), StreakSettings(), late)
+    picks = compute([q("codere", TEAM, "away", SHOTS, 9.5, 2.40)], Snap(), StreakSettings(method="streak"), late)
     assert picks == []
 
 
@@ -228,7 +228,7 @@ def test_goalkeeper_streak_uses_team_saves_and_team_fouls():
     snap.team_players[2824] = {3, 9}
     quotes = [q("codere", PLAYER, "Álex Remiro", SAVES, 2.5, 2.10),        # Codere "3+ Paradas del Portero"
               q("paf", TEAM, "away", FOULS_COMMITTED, 11.5, 2.00)]          # 12+ fouls: 16/20
-    picks = {p.stat: p for p in compute(quotes, snap, StreakSettings(), NOW)}
+    picks = {p.stat: p for p in compute(quotes, snap, StreakSettings(method="streak"), NOW)}
     gk = picks[SAVES]
     assert (gk.subject, gk.hits, gk.n) == ("Álex Remiro", 16, 20)       # team saves, not ESPN's GK figure
     fouls = picks[FOULS_COMMITTED]

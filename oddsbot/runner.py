@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 
 from .detector import Alert, detect
 from .history import History
+from .model import ModelSettings
 from .streaks import StreakPick, StreakSettings, compute as compute_streaks
+from .tracking import settle_picks
 from .matching import assign_event_keys, assign_player_keys
 from .models import Event, Quote
 from .notify import Telegram, format_alert, format_streak_alert
@@ -99,13 +101,15 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
 
     picks: list[StreakPick] = []
     st = StreakSettings.from_cfg(cfg)
+    snap = None
     if history is not None:
         try:
             await history.sync()
         except Exception as e:
             log.warning("history sync failed: %r", e)
-        picks = compute_streaks(quotes, history.snapshot(), st, datetime.now(timezone.utc))
-        log.info("streaks: %d picks, %d with EV >= %+.0f%%", len(picks),
+        snap = history.snapshot()
+        picks = compute_streaks(quotes, snap, st, datetime.now(timezone.utc), ModelSettings.from_cfg(cfg))
+        log.info("picks (%s): %d computed, %d with EV >= %+.0f%%", st.method, len(picks),
                  sum(p.ev >= st.list_min_ev for p in picks), st.list_min_ev * 100)
     if state is not None:
         state.picks = picks
@@ -120,6 +124,13 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
 
     if dry_run:
         return alerts          # the caller prints them; nothing is sent or stored
+
+    if snap is not None:       # results tracking for /balance
+        try:
+            store.track_picks([p for p in picks if p.ev >= st.list_min_ev], "list")
+            settle_picks(store, snap)
+        except Exception as e:
+            log.warning("pick tracking failed: %r", e)
 
     sent = []
     budget = cfg.get("max_alerts_per_cycle", 10)
@@ -138,4 +149,5 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
             break                   # picks are sorted by EV
         if store.should_send_streak(pk) and await telegram.send(format_streak_alert(pk)):
             store.record_streak(pk)
+            store.track_picks([pk], "push")
     return sent

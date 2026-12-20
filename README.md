@@ -61,27 +61,43 @@ docker compose logs -f
 
 Alert history lives in `./data/oddsbot.sqlite`.
 
-## Streaks (`/rachas`)
+## Picks (`/rachas`)
 
 Besides price anomalies, the bot builds a LaLiga history from ESPN's public API (current and
-previous season, cached in `data/history.sqlite`; SofaScore blocks data-centre IPs) and, for every over line the bookmakers offer, counts
-how often the event happened in the last 20 matches:
+previous season, cached in `data/history.sqlite`; SofaScore blocks data-centre IPs) and, for every
+over line the bookmakers offer, estimates the probability and compares it with the best price
+across bookmakers: `EV = best_odds × p − 1`.
 
-* Team: shots, shots on target, corners, cards, fouls committed, goalkeeper saves. Player: shots,
-  shots on target, fouls won, fouls committed, goalkeeper saves (only matches where he played 60+
-  minutes; ESPN has no player tackles, and a goalkeeper's saves are taken from his team's saves).
-* Estimated probability `p = (hits + 2) / (n + 4)` (17/20 → 19/24 → estimated odds 1.26),
-  compared with the best price across bookmakers: `EV = best_odds × p − 1`.
+* Markets — team: shots, shots on target, corners, cards, fouls committed, goalkeeper saves.
+  Player: shots, shots on target, fouls won, fouls committed, goalkeeper saves (only matches where
+  he played 60+ minutes; ESPN has no player tackles, and a goalkeeper's saves are his team's saves).
+* **Situational model** (`streaks.method: model`, default; `oddsbot/model.py`):
+  `expected = league average at that venue × team's "for" rating × opponent's "against" rating`,
+  fitted on every stored match with recent matches weighing more and every rating pulled toward the
+  league average when there are few matches. Players: rate per 90 min × usual minutes × how this
+  opponent and venue change the team count (or the opponent's fouls, for fouls won). The expected
+  count becomes a probability with a Poisson / negative binomial / binomial distribution whose
+  spread is measured on the data (corners and cards vary more than Poisson).
+* The **streak** (hits in the last 20 matches) is shown with every pick. `method: streak` uses the
+  channel's estimate `p = (hits + 2) / (n + 4)` instead; `require_streak: true` only lists real
+  streaks. `best_line_only` keeps one line per team/player and market (the best EV).
 * Telegram: every pick with **EV ≥ +70 %** is pushed once (again only if its price improves);
-  `/rachas` lists today's picks with **EV ≥ +10 %**, `/manana` tomorrow's, `/estado` the bot status.
-  Only messages from `TELEGRAM_CHAT_ID` are answered.
-* A streak ignores the opponent and home/away, so a long streak against weak sides can show a
-  large EV that the market does not share. Thresholds live under `streaks:` in `config.yaml`.
+  `/rachas` lists today's picks with **EV ≥ +10 %**, `/manana` tomorrow's, `/balance` the results,
+  `/estado` the bot status. Only messages from `TELEGRAM_CHAT_ID` are answered.
 
 ```bash
-python -m oddsbot sync      # first download of the history (a few minutes)
-python -m oddsbot rachas    # print today's / tomorrow's picks without sending anything
+python -m oddsbot sync              # first download of the history (a few minutes)
+python -m oddsbot rachas            # print today's / tomorrow's picks without sending anything
+python -m oddsbot backtest          # model vs pure streak on past matches (each predicted from earlier ones)
+python -m oddsbot backtest --tune   # try several half-lives / prior strengths, prints the best
+python -m oddsbot balance           # hit rate and profit of the picks already played
 ```
+
+### Results tracking (`/balance`)
+
+Every pick listed (EV ≥ +10 %) and every pick pushed is stored the first time it appears, with
+its price. After the match, the ESPN result settles it (a player who did not play = void).
+`/balance` compares the real hit rate with the model's and shows the profit staking 1 unit per pick.
 
 If another program reads the same Telegram bot (e.g. a second bot using the same token with
 polling), Telegram answers 409 and commands stop working: use a separate bot token.

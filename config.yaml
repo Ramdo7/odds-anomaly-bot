@@ -12,19 +12,28 @@ max_alerts_per_cycle: 10
 # Price anomalies between bookmakers (VALOR / ERROR PROBABLE alerts)
 anomalies: true
 
-# Streaks: hit rate of each event in the last matches vs the best odds on offer
+# Picks: estimated probability of each event vs the best odds on offer
 streaks:
   enabled: true
-  window: 20                # last N LaLiga matches
-  min_games: 10             # ignore teams/players with fewer matches in the window
-  min_hit_rate: 0.60        # only streaks: the event happened in at least 60 % of those matches
+  method: model             # model = venue + opponent + recent form (see oddsbot/model.py)
+                            # streak = pure hit rate of the last 20 matches, like the channel
+  window: 20                # streak shown with each pick: last N LaLiga matches
+  min_games: 10             # teams with fewer matches are skipped
+  player_min_games: 14      # players need 14+ matches of 60+ minutes
+  require_streak: false     # true: only list events that happened in >= min_hit_rate of the window
+  min_hit_rate: 0.60
+  best_line_only: true      # one line per team/player and market: the one with the best EV
   player_min_minutes: 60    # a player's match counts only if he played 60+ minutes
-  prior_hits: 2             # smoothing: p = (hits + 2) / (n + 4)  (17/20 -> 1.26)
+  prior_hits: 2             # streak method smoothing: p = (hits + 2) / (n + 4)
   prior_misses: 2
   min_odds: 1.18
-  max_odds: 15.0
+  max_odds: 8.0             # long odds amplify any model error
   list_min_ev: 0.10         # /rachas shows events with EV >= +10 %
   alert_min_ev: 0.70        # pushed automatically when EV >= +70 %
+  model:
+    half_life_days: 150     # a match 5 months old counts half as much as yesterday's
+    prior_matches: 5        # pull team ratings toward the league average (fewer matches -> more pull)
+    player_prior_matches: 3
   history_seasons: 2        # current + previous season from ESPN
   espn_league: esp.1        # LaLiga
   sync_minutes: 30
@@ -35,7 +44,7 @@ sources:
   paf: true
   winamax: true
   bwin: true       # needs BWIN_ACCESS_ID in .env
-  888sport: false
+  888sport: false  # the site needs a browser session (pending)
 
 thresholds:
   value_ev: 0.12          # "VALOR": +12 % against EVERY other source (2+ of them)

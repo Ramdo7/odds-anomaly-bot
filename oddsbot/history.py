@@ -132,6 +132,16 @@ class Snapshot:
     player_names: dict = field(default_factory=dict)                     # player_id -> name
     team_players: dict = field(default_factory=lambda: defaultdict(set))  # team_id -> {player_id}
     team_match: dict = field(default_factory=dict)                       # (event_id, team_id) -> row
+    matches: dict = field(default_factory=dict)                          # event_id -> {ts, home_id, away_id}
+    event_players: dict = field(default_factory=lambda: defaultdict(list))  # event_id -> [player row]
+
+
+def find_match(snap: Snapshot, home_id: int, away_id: int, kickoff_ts: float, tol: float = 8 * 3600):
+    """ESPN event id of a finished match between these teams around that kick-off, if stored."""
+    for eid, m in snap.matches.items():
+        if m["home_id"] == home_id and m["away_id"] == away_id and abs(m["ts"] - kickoff_ts) <= tol:
+            return eid
+    return None
 
 
 def current_season(now: datetime | None = None) -> int:
@@ -254,18 +264,27 @@ class History:
     # ---------------------------------------------------------------- read
     def snapshot(self) -> Snapshot:
         snap = Snapshot()
-        for r in self.db.execute("SELECT home_id, home_name, away_id, away_name FROM hist_matches ORDER BY ts"):
+        for r in self.db.execute("SELECT event_id, ts, home_id, home_name, away_id, away_name "
+                                 "FROM hist_matches ORDER BY ts"):
             snap.team_names[r["home_id"]] = r["home_name"]
             snap.team_names[r["away_id"]] = r["away_name"]
+            snap.matches[r["event_id"]] = {"ts": r["ts"], "home_id": r["home_id"], "away_id": r["away_id"]}
         for r in self.db.execute("SELECT * FROM hist_team ORDER BY ts DESC"):
             row = dict(r)
+            m = snap.matches.get(r["event_id"])
+            if m:     # venue and opponent, used by the situational model
+                row["is_home"] = r["team_id"] == m["home_id"]
+                row["opp"] = m["away_id"] if row["is_home"] else m["home_id"]
             snap.team_series[r["team_id"]].append(row)
             snap.team_match[(r["event_id"], r["team_id"])] = row
         for r in self.db.execute("SELECT * FROM hist_player ORDER BY ts DESC"):
-            snap.player_rows[r["player_id"]].append(dict(r))
+            row = dict(r)
+            snap.player_rows[r["player_id"]].append(row)
+            snap.event_players[r["event_id"]].append(row)
             snap.player_names.setdefault(r["player_id"], r["name"])   # newest spelling
             snap.team_players[r["team_id"]].add(r["player_id"])
         return snap
+
 
     def counts(self) -> dict:
         q = lambda sql: self.db.execute(sql).fetchone()[0]   # noqa: E731

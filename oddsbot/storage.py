@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS streak_sent (
     key TEXT PRIMARY KEY, odds REAL, ev REAL, sent_at INTEGER
 );
+-- every pick the bot showed (kind "list": EV >= list_min_ev) or pushed (kind "push"),
+-- recorded the first time it appeared, settled later with the ESPN result
+CREATE TABLE IF NOT EXISTS picks (
+    key TEXT PRIMARY KEY, kind TEXT, method TEXT,
+    kickoff INTEGER, match TEXT, home_id INTEGER, away_id INTEGER,
+    scope TEXT, subject_id INTEGER, team_id INTEGER, subject TEXT, stat TEXT, line REAL,
+    p REAL, odds REAL, source TEXT, ev REAL, first_seen INTEGER,
+    last_odds REAL, last_seen INTEGER,
+    result INTEGER, actual INTEGER, settled_at INTEGER
+);
 """
 
 
@@ -72,6 +82,58 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO streak_sent VALUES (?,?,?,?)",
                         (pick.key(), pick.best_odds, pick.ev, int(time.time())))
         self.db.commit()
+
+    # ------------------------------------------------------------ pick tracking
+    def track_picks(self, picks, kind: str) -> int:
+        """Record picks the first time they appear (one per team/player and market).
+        Later cycles only update the latest price of that same line. Returns new rows."""
+        now, added = int(time.time()), 0
+        for pk in picks:
+            key = f"{kind}|{pk.market_key()}"
+            cur = self.db.execute(
+                """INSERT OR IGNORE INTO picks (key, kind, method, kickoff, match, home_id, away_id, scope,
+                       subject_id, team_id, subject, stat, line, p, odds, source, ev, first_seen,
+                       last_odds, last_seen)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, kind, pk.method, int(pk.start.timestamp()), f"{pk.home} - {pk.away}", pk.home_id,
+                 pk.away_id, pk.scope, pk.subject_id, pk.team_id, pk.subject, pk.stat, pk.line, pk.p,
+                 pk.best_odds, pk.best_source, pk.ev, now, pk.best_odds, now))
+            if cur.rowcount:
+                added += 1
+            else:
+                self.db.execute("UPDATE picks SET last_odds=?, last_seen=? WHERE key=? AND line=? AND kickoff>?",
+                                (pk.best_odds, now, key, pk.line, now))
+        self.db.commit()
+        return added
+
+    def unsettled(self, before: float) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM picks WHERE result IS NULL AND kickoff < ?",
+                               (int(before),)).fetchall()
+
+    def settle(self, key: str, result: int, actual: int | None) -> None:
+        """result: 1 won, 0 lost, -1 void (player did not play)."""
+        self.db.execute("UPDATE picks SET result=?, actual=?, settled_at=? WHERE key=?",
+                        (result, actual, int(time.time()), key))
+        self.db.commit()
+
+    def picks_summary(self, since: float = 0) -> dict:
+        """Per kind ('list' / 'push') and scope: settled, won, void, expected hits, profit."""
+        out: dict = {}
+        for r in self.db.execute("SELECT * FROM picks WHERE first_seen >= ?", (int(since),)):
+            for k in ((r["kind"], "all"), (r["kind"], r["scope"])):
+                s = out.setdefault(k, {"n": 0, "won": 0, "void": 0, "pending": 0, "p": 0.0, "profit": 0.0,
+                                       "first": r["first_seen"]})
+                s["first"] = min(s["first"], r["first_seen"])
+                if r["result"] is None:
+                    s["pending"] += 1
+                elif r["result"] < 0:
+                    s["void"] += 1
+                else:
+                    s["n"] += 1
+                    s["won"] += r["result"]
+                    s["p"] += r["p"]
+                    s["profit"] += (r["odds"] - 1) if r["result"] else -1.0
+        return out
 
     def report(self) -> list[sqlite3.Row]:
         return self.db.execute(

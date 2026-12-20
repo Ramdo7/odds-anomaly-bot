@@ -1,9 +1,13 @@
-"""Streak picks: how often an event happened in the last N matches vs the odds on offer.
+"""Picks: estimated probability of each "over" market vs the best odds on offer.
 
-Estimate (same idea the channel uses): smoothed hit rate
-    p = (hits + prior_hits) / (n + prior_hits + prior_misses)      e.g. 17/20 -> 19/24 -> 1.26
+Two ways to estimate the probability (streaks.method in config.yaml):
+
+* model  (default) — situational model, see model.py: venue, opponent, recent form
+* streak — the channel's way: smoothed hit rate p = (hits + 2) / (n + 4)
+
+The streak (hits in the last 20 matches) is always computed and shown; with
+require_streak: true only real streaks (>= min_hit_rate) are listed, like the channel.
 Players only count matches where they played at least `player_min_minutes`.
-Only "over" selections are considered ("10+ shots", "more than 4.5 corners").
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .history import Snapshot
+from .model import ModelSettings, PlayerModel, TeamModel
 from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, OVER, PLAYER, SAVES, SHOTS,
                      SHOTS_ON_TARGET, TEAM, Quote)
 from .names import same_player, team_similarity
@@ -24,14 +29,20 @@ PLAYER_STATS = {SHOTS, SHOTS_ON_TARGET, FOULS_WON, FOULS_COMMITTED, SAVES}   # E
 
 @dataclass
 class StreakSettings:
+    method: str = "model"          # "model" or "streak"
     window: int = 20
-    min_games: int = 10
-    min_hit_rate: float = 0.60     # only real streaks: event happened in >= 60 % of the matches
+    min_games: int = 10            # teams
+    player_min_games: int = 14     # players: matches of 60+ minutes in the window
+    require_streak: bool = False   # True: only list events that happened in >= min_hit_rate of the window
+    min_hit_rate: float = 0.60
+    best_line_only: bool = True    # one line per team/player and market (the best EV)
     player_min_minutes: int = 60
     prior_hits: float = 2.0
     prior_misses: float = 2.0
     min_odds: float = 1.18
-    max_odds: float = 15.0
+    max_odds: float = 8.0
+    min_prob: float = 0.03
+    max_prob: float = 0.97
     list_min_ev: float = 0.10      # shown by the /rachas command
     alert_min_ev: float = 0.70     # pushed automatically
     min_team_match: float = 75.0
@@ -55,10 +66,18 @@ class StreakPick:
     hits: int
     n: int
     run: int                # current consecutive hits (most recent matches)
-    p: float
+    p: float                # probability used for the estimate (model or streak)
     best_odds: float
     best_source: str
     other_odds: dict = field(default_factory=dict)   # source -> odds
+    p_streak: float | None = None
+    p_model: float | None = None
+    expected: float | None = None                    # model's expected count
+    home_id: int | None = None
+    away_id: int | None = None
+    subject_id: int | None = None
+    team_id: int | None = None
+    method: str = "streak"
 
     @property
     def threshold(self) -> int:
@@ -72,8 +91,18 @@ class StreakPick:
     def ev(self) -> float:
         return self.best_odds * self.p - 1.0
 
+    @property
+    def match_id(self) -> str:
+        if self.home_id and self.away_id:
+            return f"{self.home_id}-{self.away_id}-{self.local_date():%Y%m%d}"
+        return self.event_key
+
+    def market_key(self) -> str:
+        """Team/player + market, without the line."""
+        return f"{self.match_id}|{self.scope}|{self.subject_id or self.subject}|{self.stat}"
+
     def key(self) -> str:
-        return f"{self.event_key}|{self.scope}|{self.subject}|{self.stat}|{self.line}"
+        return f"{self.market_key()}|{self.line}"
 
     def local_date(self):
         return self.start.astimezone(MADRID).date()
@@ -91,7 +120,7 @@ def count(values: list[int], threshold: int) -> tuple[int, int]:
 
 
 class _Resolver:
-    """Map bookmaker team / player names to SofaScore ids."""
+    """Map bookmaker team / player names to ESPN ids."""
 
     def __init__(self, snap: Snapshot, st: StreakSettings):
         self.snap, self.st = snap, st
@@ -109,19 +138,51 @@ class _Resolver:
         return self._team_cache[name]
 
     def player(self, name: str, team_ids: tuple):
+        """(player id, his team id) or (None, None)."""
         key = (name, team_ids)
         if key not in self._player_cache:
-            cands = {pid for t in team_ids if t for pid in self.snap.team_players.get(t, ())}
-            hits = [pid for pid in cands if same_player(name, self.snap.player_names[pid])]
-            self._player_cache[key] = hits[0] if len(hits) == 1 else None
+            hits = [(pid, t) for t in team_ids if t for pid in self.snap.team_players.get(t, ())
+                    if same_player(name, self.snap.player_names[pid])]
+            pids = {pid for pid, _ in hits}
+            if len(pids) == 1:
+                pid = hits[0][0]
+                # the team he played for most recently, if he appears in both (transfer)
+                rows = self.snap.player_rows.get(pid) or []
+                recent = next((r.get("team_id") for r in rows if r.get("team_id") in team_ids), hits[0][1])
+                self._player_cache[key] = (pid, recent)
+            else:
+                self._player_cache[key] = (None, None)
         return self._player_cache[key]
 
 
-def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: datetime) -> list[StreakPick]:
-    res = _Resolver(snap, st)
+def player_values(snap, pid, stat, st: StreakSettings, before: float | None = None) -> list[int]:
+    """His counts in 60+ minute matches, newest first (team saves for goalkeepers)."""
+    rows = [r for r in snap.player_rows.get(pid, []) if r["minutes"] >= st.player_min_minutes
+            and (before is None or r["ts"] < before)]
+    if stat == SAVES:
+        team_rows = (snap.team_match.get((r["event_id"], r["team_id"])) for r in rows)
+        return [t[SAVES] for t in team_rows if t and t.get(SAVES) is not None][:st.window]
+    return [r[stat] for r in rows if r.get(stat) is not None][:st.window]
 
-    # group every bookmaker's price under the SofaScore id of the team / player, so that
-    # "Oyarzabal, Mikel" (bwin) and "M. Oyarzabal" (Winamax) are one single event
+
+def team_values(snap, tid, stat, st: StreakSettings, before: float | None = None) -> list[int]:
+    return [r[stat] for r in snap.team_series.get(tid, [])
+            if r.get(stat) is not None and (before is None or r["ts"] < before)][:st.window]
+
+
+def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: datetime,
+            ms: ModelSettings | None = None) -> list[StreakPick]:
+    res = _Resolver(snap, st)
+    use_model = st.method == "model"
+    tm = pm = None
+    if use_model:
+        ms = ms or ModelSettings(player_min_minutes=st.player_min_minutes)
+        tm = TeamModel(snap, ms)
+        pm = PlayerModel(snap, tm, ms)
+
+    # group every bookmaker's price under the ESPN ids of the match and of the team / player,
+    # so that "Oyarzabal, Mikel" (bwin) and "M. Oyarzabal" (Winamax) are one single event and
+    # "Athletic Bilbao" / "Athletic Club" are one single match
     offers: dict = defaultdict(dict)
     sample: dict = {}
     for q in quotes:
@@ -130,50 +191,78 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
         if not ((q.scope == TEAM and q.stat in TEAM_STATS) or (q.scope == PLAYER and q.stat in PLAYER_STATS)):
             continue
         home_id, away_id = res.team(q.event.home), res.team(q.event.away)
+        if not home_id or not away_id or home_id == away_id:
+            continue
         if q.scope == TEAM:
             sid = home_id if q.subject == "home" else away_id
+            team_id = sid
         else:
-            sid = res.player(q.subject, (home_id, away_id))
+            sid, team_id = res.player(q.subject, (home_id, away_id))
         if not sid:
             continue
-        gk = (q.event.key, q.scope, sid, q.stat, q.line)
+        day = q.event.start.astimezone(MADRID).date()
+        gk = (home_id, away_id, day, q.scope, sid, q.stat, q.line)
         offers[gk][q.source] = max(offers[gk].get(q.source, 0), q.odds)
-        sample.setdefault(gk, q)
+        sample.setdefault(gk, (q, team_id))
 
     picks = []
     for gk, by_source in offers.items():
-        q = sample[gk]
-        ev, sid = q.event, gk[2]
-        if q.scope == TEAM:
-            values = [r[q.stat] for r in snap.team_series.get(sid, []) if r.get(q.stat) is not None][:st.window]
-            display = ev.home if q.subject == "home" else ev.away
+        home_id, away_id, _, scope, sid, stat, line = gk
+        q, team_id = sample[gk]
+        is_home = team_id == home_id
+        opp = away_id if is_home else home_id
+        if scope == TEAM:
+            values = team_values(snap, sid, stat, st)
+            display = snap.team_names.get(sid, q.event.home if q.subject == "home" else q.event.away)
+            min_games = st.min_games
         else:
-            rows = [r for r in snap.player_rows.get(sid, []) if r["minutes"] >= st.player_min_minutes]
-            if q.stat == SAVES:
-                # goalkeeper: his team's saves in the matches he played
-                team_rows = (snap.team_match.get((r["event_id"], r["team_id"])) for r in rows)
-                values = [t[SAVES] for t in team_rows if t and t.get(SAVES) is not None][:st.window]
-            else:
-                values = [r[q.stat] for r in rows if r.get(q.stat) is not None][:st.window]
+            values = player_values(snap, sid, stat, st)
             display = snap.player_names.get(sid, q.subject)
+            min_games = st.player_min_games
 
         n = len(values)
-        if n < st.min_games:
+        if n < min_games:
             continue
-        hits, run = count(values, q.threshold)
-        if hits / n < st.min_hit_rate:
-            continue            # not a streak; smoothing would also inflate rare events
-        p = (hits + st.prior_hits) / (n + st.prior_hits + st.prior_misses)
+        threshold = int(round(line + 0.5))
+        hits, run = count(values, threshold)
+        if st.require_streak and hits / n < st.min_hit_rate:
+            continue
+        p_streak = (hits + st.prior_hits) / (n + st.prior_hits + st.prior_misses)
+        p_model = expected = None
+        if use_model:
+            if scope == TEAM:
+                expected = tm.expected(stat, sid, opp, is_home)
+                p_model = tm.prob(stat, sid, opp, is_home, threshold)
+            else:
+                expected = pm.expected(stat, sid, team_id, opp, is_home)
+                p_model = pm.prob(stat, sid, team_id, opp, is_home, threshold)
+        p = p_model if use_model else p_streak
+        if not use_model and hits / n < st.min_hit_rate:
+            continue            # streak method: smoothing would inflate rare events
+        if not (st.min_prob <= p <= st.max_prob):
+            continue
         best_source = max(by_source, key=by_source.get)
         best = by_source[best_source]
         if not (st.min_odds <= best <= st.max_odds):
             continue
         picks.append(StreakPick(
-            event_key=ev.key, home=ev.home, away=ev.away, start=ev.start, scope=q.scope,
-            subject=display, stat=q.stat, line=q.line, hits=hits, n=n, run=run, p=p,
+            event_key=q.event.key, home=snap.team_names.get(home_id, q.event.home),
+            away=snap.team_names.get(away_id, q.event.away), start=q.event.start, scope=scope,
+            subject=display, stat=stat, line=line, hits=hits, n=n, run=run, p=p,
             best_odds=best, best_source=best_source,
-            other_odds={s: o for s, o in by_source.items() if s != best_source}))
-    return sorted(picks, key=lambda x: -x.ev)
+            other_odds={s: o for s, o in by_source.items() if s != best_source},
+            p_streak=p_streak, p_model=p_model, expected=expected, home_id=home_id, away_id=away_id,
+            subject_id=sid, team_id=team_id, method="model" if use_model else "streak"))
+
+    picks.sort(key=lambda x: -x.ev)
+    if st.best_line_only:
+        seen, best_only = set(), []
+        for pk in picks:          # sorted by EV: the first one of each market is its best line
+            if pk.market_key() not in seen:
+                seen.add(pk.market_key())
+                best_only.append(pk)
+        picks = best_only
+    return picks
 
 
 def todays(picks: list[StreakPick], day, min_ev: float) -> list[StreakPick]:

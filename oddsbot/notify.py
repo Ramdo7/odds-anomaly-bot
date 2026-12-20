@@ -74,22 +74,33 @@ def _streak_cond(pk) -> str:
     return f"{pk.threshold}+ {stat}" if pk.line % 1 == 0.5 else f"más de {pk.line:g} {stat}"
 
 
+def _pct(p: float) -> str:
+    return f"{p:.0%}".replace("%", " %")
+
+
 def format_streak_alert(pk) -> str:
     kickoff = pk.start.astimezone(MADRID).strftime("%d/%m %H:%M")
     src = SOURCE_NAMES.get(pk.best_source, pk.best_source)
     others = " · ".join(f"{SOURCE_NAMES.get(s, s)} {_num(o)}" for s, o in
                         sorted(pk.other_odds.items(), key=lambda kv: -kv[1]))
+    head = "🔥 <b>RACHA</b>" if pk.method == "streak" else "📌 <b>PICK</b>"
     lines = [
-        f"🔥 <b>RACHA</b> · EV {pk.ev:+.0%}",
+        f"{head} · EV {pk.ev:+.0%}",
         f"⚽ {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff}",
         f"🎯 <b>{html.escape(pk.subject)}</b> — {html.escape(_streak_cond(pk))}",
-        f"📈 {pk.hits}/{pk.n} últimos partidos · {pk.run} seguidos",
-        f"📐 Cuota estimada {_num(pk.est_odds)} ({pk.p:.0%})",
-        f"💰 Mejor cuota <b>{_num(pk.best_odds)}</b> en {html.escape(src)}",
+        f"📈 Racha: {pk.hits}/{pk.n} últimos partidos · {pk.run} seguidos",
     ]
+    if pk.method == "model":
+        exp = f" (media esperada {pk.expected:.1f})".replace(".", ",") if pk.expected else ""
+        lines.append(f"🧮 Modelo{exp}: {_pct(pk.p)} → cuota estimada {_num(pk.est_odds)}")
+        lines.append(f"📐 Racha pura diría {_num(1 / pk.p_streak)}")
+    else:
+        lines.append(f"📐 Cuota estimada {_num(pk.est_odds)} ({pk.p:.0%})")
+    lines.append(f"💰 Mejor cuota <b>{_num(pk.best_odds)}</b> en {html.escape(src)}")
     if others:
         lines.append(f"📊 Resto: {html.escape(others)}")
-    lines.append("ℹ️ Estimación por racha: no tiene en cuenta rival ni campo.")
+    if pk.method == "streak":
+        lines.append("ℹ️ Estimación por racha: no tiene en cuenta rival ni campo.")
     return "\n".join(lines)
 
 
@@ -98,14 +109,19 @@ def format_streak_list(picks, title: str, max_len: int = 3800) -> list[str]:
     if not picks:
         return [f"{title}\nNo hay sucesos que cumplan el filtro."]
     by_match: dict = {}
-    for pk in sorted(picks, key=lambda x: (x.start, x.home, -x.ev)):
-        by_match.setdefault((pk.start, pk.home, pk.away), []).append(pk)
+    for pk in sorted(picks, key=lambda x: (x.start, x.match_id, -x.ev)):
+        by_match.setdefault(pk.match_id, []).append(pk)
     blocks = []
-    for (start, home, away), items in by_match.items():
-        head = f"⚽ <b>{html.escape(home)} - {html.escape(away)}</b> · {start.astimezone(MADRID):%H:%M}"
-        rows = [f"• {html.escape(pk.subject)} {html.escape(_streak_cond(pk))} — {pk.hits}/{pk.n}"
-                f" · est {_num(pk.est_odds)} · {html.escape(SOURCE_NAMES.get(pk.best_source, pk.best_source))}"
-                f" {_num(pk.best_odds)} · <b>EV {pk.ev:+.0%}</b>" for pk in items]
+    for items in by_match.values():
+        first = items[0]
+        head = (f"⚽ <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
+                f"{first.start.astimezone(MADRID):%H:%M}")
+        rows = []
+        for pk in items:
+            model = f" · mod {pk.p:.0%}" if pk.method == "model" else ""
+            rows.append(f"• {html.escape(pk.subject)} {html.escape(_streak_cond(pk))} — {pk.hits}/{pk.n}{model}"
+                        f" · est {_num(pk.est_odds)} · {html.escape(SOURCE_NAMES.get(pk.best_source, pk.best_source))}"
+                        f" {_num(pk.best_odds)} · <b>EV {pk.ev:+.0%}</b>")
         blocks.append("\n".join([head, *rows]))
     messages, current = [], f"{title} — {len(picks)} sucesos"
 
@@ -154,6 +170,7 @@ class Telegram:
             "commands": [
                 {"command": "rachas", "description": "Sucesos de hoy con EV >= +10 %"},
                 {"command": "manana", "description": "Sucesos de mañana con EV >= +10 %"},
+                {"command": "balance", "description": "Aciertos y beneficio de los picks ya jugados"},
                 {"command": "estado", "description": "Estado del bot"},
             ]})
 

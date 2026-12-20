@@ -5,7 +5,9 @@
   python -m oddsbot check      # can this machine reach every bookmaker?
   python -m oddsbot report     # closing-line value of past alerts
   python -m oddsbot sync       # download LaLiga history from ESPN (first time: a few minutes)
-  python -m oddsbot rachas     # streak picks of today and tomorrow, printed (nothing sent)
+  python -m oddsbot rachas     # picks of today and tomorrow, printed (nothing sent)
+  python -m oddsbot backtest   # model vs pure streak on the stored matches
+  python -m oddsbot balance    # hit rate and profit of the picks already played
 """
 from __future__ import annotations
 
@@ -20,10 +22,11 @@ from datetime import datetime, timedelta, timezone
 from .config import load_config, load_dotenv
 from .http import make_client
 from .history import History
-from .notify import MADRID, Telegram, format_alert, format_streak_list
+from .notify import MADRID, Telegram, format_alert, format_streak_alert, format_streak_list
 from .runner import BotState, build_sources, run_cycle
 from .storage import Store
 from .streaks import StreakSettings, todays
+from .tracking import format_balance
 
 log = logging.getLogger("oddsbot")
 
@@ -35,7 +38,7 @@ def make_history(client, cfg: dict) -> History | None:
     return History(client, cfg.get("history_db", "data/history.sqlite"), st)
 
 
-def command_handler(cfg: dict, state: BotState):
+def command_handler(cfg: dict, state: BotState, store: Store | None = None):
     st = StreakSettings.from_cfg(cfg)
 
     async def handle(text: str) -> list[str]:
@@ -45,6 +48,10 @@ def command_handler(cfg: dict, state: BotState):
             day, label = today, "hoy"
         elif cmd in ("/manana", "/mañana"):
             day, label = today + timedelta(days=1), "mañana"
+        elif cmd == "/balance":
+            if store is None:
+                return ["El seguimiento de picks no está disponible."]
+            return [format_balance(store.picks_summary(), st.list_min_ev, st.alert_min_ev)]
         elif cmd == "/estado":
             if not state.last_cycle:
                 return ["⏳ El bot aún no ha terminado su primer ciclo."]
@@ -56,7 +63,8 @@ def command_handler(cfg: dict, state: BotState):
                     f"Rachas calculadas: {len(state.picks)}"]
         else:
             return ["Comandos:\n/rachas — sucesos de hoy con EV ≥ +10 %\n"
-                    "/manana — sucesos de mañana\n/estado — estado del bot"]
+                    "/manana — sucesos de mañana\n/balance — aciertos y beneficio de los picks jugados\n"
+                    "/estado — estado del bot"]
         if not state.last_cycle:
             return ["⏳ Calculando… el primer ciclo (y la descarga del histórico) aún no ha terminado."]
         picks = todays(state.picks, day, st.list_min_ev)
@@ -78,7 +86,7 @@ async def cmd_run(cfg: dict) -> None:
             await tg.set_commands()
         except Exception as e:
             log.warning("could not register Telegram commands: %r", e)
-        commands = asyncio.create_task(tg.poll_commands(command_handler(cfg, state)))
+        commands = asyncio.create_task(tg.poll_commands(command_handler(cfg, state, store)))
         try:
             while True:
                 started = time.monotonic()
@@ -110,10 +118,35 @@ async def cmd_rachas(cfg: dict) -> None:
     today = datetime.now(MADRID).date()
     for day, label in ((today, "hoy"), (today + timedelta(days=1), "mañana")):
         for msg in format_streak_list(todays(state.picks, day, st.list_min_ev),
-                                      f"Rachas de {label} (EV >= {st.list_min_ev:+.0%})"):
+                                      f"Picks de {label} (EV >= {st.list_min_ev:+.0%})"):
             print(re.sub(r"</?b>", "", msg), "\n")
     strong = [p for p in state.picks if p.ev >= st.alert_min_ev]
-    print(f"{len(state.picks)} picks computed; {len(strong)} would be pushed (EV >= {st.alert_min_ev:+.0%})")
+    for pk in strong:
+        print(re.sub(r"</?b>", "", format_streak_alert(pk)), "\n")
+    print(f"{len(state.picks)} picks computed ({st.method}); {len(strong)} would be pushed "
+          f"(EV >= {st.alert_min_ev:+.0%})")
+
+
+def cmd_backtest(cfg: dict, tune: bool = False) -> None:
+    from .backtest import format_report, run, tune as tune_model
+    from .model import ModelSettings
+    history = History(None, cfg.get("history_db", "data/history.sqlite"), cfg.get("streaks") or {})
+    snap = history.snapshot()
+    if not snap.matches:
+        print("No history yet: run `python -m oddsbot sync` first.")
+        return
+    t0 = time.monotonic()
+    if tune:
+        print(tune_model(snap, StreakSettings.from_cfg(cfg), ModelSettings.from_cfg(cfg)))
+    else:
+        print(format_report(run(snap, StreakSettings.from_cfg(cfg), ModelSettings.from_cfg(cfg))))
+    print(f"({time.monotonic() - t0:.0f}s)")
+
+
+def cmd_balance(cfg: dict) -> None:
+    st = StreakSettings.from_cfg(cfg)
+    print(re.sub(r"</?b>", "", format_balance(Store(cfg["db_path"]).picks_summary(),
+                                               st.list_min_ev, st.alert_min_ev)))
 
 
 async def cmd_once(cfg: dict, show: int = 15) -> None:
@@ -186,17 +219,20 @@ def cmd_report(cfg: dict) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="oddsbot")
-    p.add_argument("command", choices=["run", "once", "check", "report", "sync", "rachas"])
+    p.add_argument("command", choices=["run", "once", "check", "report", "sync", "rachas", "backtest", "balance"])
     p.add_argument("--config", default="config.yaml")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--tune", action="store_true", help="backtest: try several model settings")
     args = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("curl_cffi").setLevel(logging.WARNING)
     load_dotenv()
     cfg = load_config(args.config)
-    if args.command == "report":
-        cmd_report(cfg)
+    if args.command == "backtest":
+        cmd_backtest(cfg, args.tune)
+    elif args.command in ("report", "balance"):
+        {"report": cmd_report, "balance": cmd_balance}[args.command](cfg)
     else:
         asyncio.run({"run": cmd_run, "once": cmd_once, "check": cmd_check, "sync": cmd_sync,
                      "rachas": cmd_rachas}[args.command](cfg))
