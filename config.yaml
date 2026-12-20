@@ -21,7 +21,7 @@ streaks:
   min_games: 10             # teams with fewer matches are skipped
   player_min_games: 14      # players need 14+ matches of 60+ minutes
   require_streak: false     # true: only list events that happened in >= min_hit_rate of the window
-  min_hit_rate: 0.60
+  min_hit_rate: 0.55
   best_line_only: true      # one line per team/player and market: the one with the best EV
   player_min_minutes: 60    # a player's match counts only if he played 60+ minutes
   prior_hits: 2             # streak method smoothing: p = (hits + 2) / (n + 4)
