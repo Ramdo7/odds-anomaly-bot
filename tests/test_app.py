@@ -467,3 +467,13 @@ def test_simulation_replays_with_real_results_and_no_peeking(league, tmp_path):
     cmp_text = plain(simulate.compare(arch, snap, StreakSettings(), ModelSettings(), None, "3"))
     assert "← ahora" in cmp_text and cmp_text.count("/20 ·") == 12
     assert "Ningún pick" in simulate.format_report([], 0, st, "cierre")
+
+
+def test_team_fouls_committed_market(league):
+    snap, _ = league
+    hot, _ = ladder(snap, 2, FOULS_COMMITTED)
+    qs = [quote("codere", TEAM, "away", FOULS_COMMITTED, hot, 4.0), quote("paf", TEAM, "away", FOULS_COMMITTED, hot, 3.0)]
+    picks = compute(qs, snap, StreakSettings(), NOW)
+    assert len(picks) == 1 and picks[0].scope == TEAM and picks[0].stat == FOULS_COMMITTED
+    assert picks[0].hits / picks[0].n >= 0.6
+    assert f"Real Betis {picks[0].threshold}+ faltas cometidas" in plain(format_pick_alert(picks[0]))

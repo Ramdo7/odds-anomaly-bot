@@ -13,7 +13,7 @@ dos tipos de oportunidad:
 2. **Cuotas fuera de mercado ⚠️.** Una casa paga claramente más que las demás por lo mismo. La
    cuota justa es la que dan al menos otras 2 casas, quitándoles su margen.
 
-Mercados: remates, remates a puerta, córners y tarjetas de cada equipo; remates, remates a puerta,
+Mercados: remates, remates a puerta, córners, tarjetas y faltas cometidas de cada equipo; remates, remates a puerta,
 faltas cometidas y faltas recibidas de cada jugador (solo partidos de 60+ minutos).
 
 Importe de cada apuesta según el EV: 10 € hasta +20 %, 15 € hasta +35 % y 20 € por encima
@@ -76,8 +76,8 @@ Después de cambiar código: `git pull`, `docker compose build` y `docker compos
 | `oddsbot/notify.py` | Mensajes y botones de Telegram |
 | `oddsbot/runner.py` | Un ciclo completo (cada 3 minutos) |
 
-No se usan el mercado "Jugador - Total de faltas" de bwin (no está claro qué cuenta) ni el
-árbitro (ESPN no lo publica). Betfair, Luckia y 888sport se probaron y no se pueden leer de forma
+El mercado "Jugador - Total de faltas" de bwin cuenta las faltas cometidas (confirmado por su
+soporte). No se usa el árbitro (ESPN no lo publica). Betfair, Luckia y 888sport se probaron y no se pueden leer de forma
 estable desde un servidor.
 
 ## Tests
