@@ -6,7 +6,8 @@
      * estimated ("fair") odds of at most max_est_odds (2.00)
      * EV = best odds x probability - 1 of at least list_min_ev (+10 %)
 2. Out-of-market prices: one bookmaker pays clearly more than the others for the same line;
-   the fair price is what 2+ OTHER bookmakers say, with their margin removed.
+   the fair price is what 2+ OTHER bookmakers say, with their margin removed. They also need
+   the streak (12/20) and the model must agree that the price is good (EV >= 0).
 
 Every pick carries a stake by EV level (10 / 15 / 20 EUR).
 """
@@ -53,6 +54,8 @@ class StreakSettings:
     outlier_min_ev: float = 0.15   # best price at least 15 % above the others' fair price
     outlier_max_odds: float = 5.0
     outlier_margin: float = 1.07   # margin removed from over-only prices
+    outlier_require_streak: bool = True   # same streak as model picks (12/20)
+    outlier_model_min_ev: float = 0.0     # the model must also see EV >= 0 at that price
 
     @classmethod
     def from_cfg(cls, cfg: dict) -> "StreakSettings":
@@ -293,9 +296,13 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
                 picks.append(pk)
                 continue
 
-        # 2. out of market: the other bookmakers' own price says this one pays too much
+        # 2. out of market: the other bookmakers' own price says this one pays too much,
+        #    with a real streak and the model agreeing
+        streak_ok = n >= min_games and hits / n >= st.min_hit_rate
+        model_ok = p_model is not None and best * p_model - 1 >= st.outlier_model_min_ev
         if st.outliers and len(fair_others) >= st.outlier_min_others and best <= st.outlier_max_odds \
-                and 1 / p_market <= st.max_est_odds:
+                and 1 / p_market <= st.max_est_odds and model_ok \
+                and (streak_ok or not st.outlier_require_streak):
             pk = StreakPick(p=p_market, method=OUTLIER, **common)
             if pk.ev >= st.outlier_min_ev:
                 pk.stake = stake_for(pk.ev, st)

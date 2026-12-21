@@ -43,6 +43,8 @@ out_of_market:
   min_ev: 0.15              # la mejor cuota paga al menos un 15 % más que la justa
   max_odds: 5.0
   margin: 1.07              # margen que se quita a las cuotas sin "menos de" para comparar
+  require_streak: true      # también exigen la racha de 12/20
+  model_min_ev: 0.0         # y que el modelo vea EV positivo a esa cuota
 
 # Importe de cada apuesta según el EV (mínimo 10 €)
 stakes:

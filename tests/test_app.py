@@ -87,24 +87,43 @@ def test_one_line_per_market(league):
 # ---------------------------------------------------------------- out of market
 def test_out_of_market_price(league):
     snap, _ = league
-    _, cold = ladder(snap, 1)              # Athletic rarely gets there: no model pick
-    qs = [quote("winamax", TEAM, "home", SHOTS, cold, 2.60),
-          quote("codere", TEAM, "home", SHOTS, cold, 1.80), quote("paf", TEAM, "home", SHOTS, cold, 1.85)]
-    picks = compute(qs, snap, StreakSettings(), NOW)
+    _, cold = ladder(snap, 1)
+    values = team_values(snap, 1, SHOTS, StreakSettings())
+    # a line Athletic reaches in 40-60 % of its matches; streak rule set at 40 % for this test
+    hot = next(k for k in range(30, 0, -1) if 0.4 <= sum(v >= k for v in values) / len(values) < 0.6) - 0.5
+    st = StreakSettings(min_hit_rate=0.4)
+    p_model = compute([quote("codere", TEAM, "home", SHOTS, hot, 5.0)], snap, st, NOW)[0].p_model
+    assert 0.4 < p_model < 0.75
+    best = round(1.05 / p_model, 2)                 # model EV about +5 %: not a model pick (needs +10 %)
+    other = round(1 / ((1.30 / best) * 1.07), 2)    # the others' fair price: EV about +30 %
+    qs = [quote("winamax", TEAM, "home", SHOTS, hot, best),
+          quote("codere", TEAM, "home", SHOTS, hot, other), quote("paf", TEAM, "home", SHOTS, hot, other + 0.03)]
+    picks = compute(qs, snap, st, NOW)
     assert len(picks) == 1
     pk = picks[0]
-    assert pk.method == OUTLIER and pk.best_source == "winamax"
-    expected = sorted([(1 / 1.80) / 1.07, (1 / 1.85) / 1.07])
-    assert pk.p == pytest.approx(sum(expected) / 2)                       # median of the other two
-    assert pk.ev == pytest.approx(2.60 * pk.p - 1) and pk.ev >= 0.15
+    assert pk.method == OUTLIER and pk.best_source == "winamax" and pk.hits / pk.n >= 0.4
+    assert pk.p == pytest.approx(statistics_median([(1 / other) / 1.07, (1 / (other + 0.03)) / 1.07]))
+    assert pk.ev == pytest.approx(best * pk.p - 1) and pk.ev >= 0.15
     # with an under price the bookmaker's own margin is removed
-    qs.append(quote("codere", TEAM, "home", SHOTS, cold, 2.00, side=UNDER))
-    pk2 = compute(qs, snap, StreakSettings(), NOW)[0]
-    assert pk2.p_market == pytest.approx(statistics_median([(1 / 1.80) / (1 / 1.80 + 1 / 2.00), (1 / 1.85) / 1.07]))
+    qs.append(quote("codere", TEAM, "home", SHOTS, hot, 3.0, side=UNDER))
+    pk2 = compute(qs, snap, st, NOW)[0]
+    assert pk2.p_market == pytest.approx(statistics_median([(1 / other) / (1 / other + 1 / 3.0),
+                                                            (1 / (other + 0.03)) / 1.07]))
     # only one other bookmaker: not enough
-    assert compute(qs[:2], snap, StreakSettings(), NOW) == []
+    assert compute(qs[:2], snap, st, NOW) == []
     # switched off
-    assert compute(qs, snap, StreakSettings(outliers=False), NOW) == []
+    assert compute(qs, snap, StreakSettings(min_hit_rate=0.4, outliers=False), NOW) == []
+    # the model disagrees (it would lose money at that price): no pick
+    low = round(0.90 / p_model, 2)
+    other_low = round(1 / ((1.30 / low) * 1.07), 2)
+    disagree = [quote("winamax", TEAM, "home", SHOTS, hot, low), quote("codere", TEAM, "home", SHOTS, hot, other_low),
+                quote("paf", TEAM, "home", SHOTS, hot, other_low)]
+    assert compute(disagree, snap, st, NOW) == []
+    # no streak (Athletic rarely reaches the "cold" line): no pick, however much the others disagree
+    cold_qs = [quote("winamax", TEAM, "home", SHOTS, cold, 2.60), quote("codere", TEAM, "home", SHOTS, cold, 1.80),
+               quote("paf", TEAM, "home", SHOTS, cold, 1.85)]
+    assert compute(cold_qs, snap, StreakSettings(), NOW) == []
+    assert compute(cold_qs, snap, StreakSettings(outlier_require_streak=False, outlier_model_min_ev=-1), NOW)
 
 
 def statistics_median(xs):
