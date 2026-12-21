@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from .history import Snapshot
 from .model import ModelSet, ModelSettings
-from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, OVER, PLAYER, SHOTS, SHOTS_ON_TARGET,
+from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, PLAYER, SHOTS, SHOTS_ON_TARGET,
                      TEAM, UNDER, Quote)
 from .names import same_player, team_similarity
 
@@ -216,12 +216,25 @@ def fair_prob(over: float, under: float | None, margin: float) -> float:
     return min((1 / over) / margin, 0.99)
 
 
-def _gather(quotes: list[Quote], res: Resolver, now: datetime):
+@dataclass
+class LineInfo:
+    """What the bot knows about one line besides its prices (names, kick-off, team of the subject)."""
+    event_key: str
+    start: datetime
+    home: str
+    away: str
+    subject: str
+    team_id: int
+
+
+def gather(quotes: list[Quote], res: Resolver, now: datetime):
     """Every bookmaker's price under the ESPN ids of match and team / player, so that
-    "Oyarzabal, Mikel" (bwin) and "M. Oyarzabal" (Winamax) are one single line."""
+    "Oyarzabal, Mikel" (bwin) and "M. Oyarzabal" (Winamax) are one single line.
+    Returns (overs, unders, info): {line key: {source: odds}}, same for unders, {line key: LineInfo}.
+    Line key: (home_id, away_id, Madrid date, scope, subject id, stat, line)."""
     overs: dict = defaultdict(dict)
     unders: dict = defaultdict(dict)
-    sample: dict = {}
+    info: dict = {}
     for q in quotes:
         if q.event.start <= now:
             continue
@@ -237,9 +250,10 @@ def _gather(quotes: list[Quote], res: Resolver, now: datetime):
         gk = (home_id, away_id, day, q.scope, sid, q.stat, q.line)
         book = unders if q.side == UNDER else overs
         book[gk][q.source] = max(book[gk].get(q.source, 0), q.odds)
-        if q.side == OVER:
-            sample.setdefault(gk, (q, team_id))
-    return overs, unders, sample
+        if gk not in info:
+            subject = q.subject if q.scope == PLAYER else (q.event.home if q.subject == "home" else q.event.away)
+            info[gk] = LineInfo(q.event.key, q.event.start, q.event.home, q.event.away, subject, team_id)
+    return overs, unders, info
 
 
 def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: datetime,
@@ -248,23 +262,31 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
     res = Resolver(snap, st)
     if models is None:
         models = ModelSet(snap, ms or ModelSettings(player_min_minutes=st.player_min_minutes))
-    overs, unders, sample = _gather(quotes, res, now)
+    overs, unders, info = gather(quotes, res, now)
+    return evaluate(overs, unders, info, snap, st, models)
 
+
+def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st: StreakSettings, models: ModelSet,
+             before: float | None = None) -> PickList:
+    """The picks of a set of lines. before: only use matches played before this time (simulation)."""
     picks = PickList()
     picks.prices = {f"{h}-{a}-{d:%Y%m%d}|{sc}|{sid}|{stt}|{ln}": max(by.values())
-                    for (h, a, d, sc, sid, stt, ln), by in overs.items()}
+                    for (h, a, d, sc, sid, stt, ln), by in overs.items() if by}
     for gk, by_source in overs.items():
+        if not by_source:
+            continue
         home_id, away_id, _, scope, sid, stat, line = gk
-        q, team_id = sample[gk]
+        li = info[gk]
+        team_id = li.team_id
         is_home = team_id == home_id
         opp = away_id if is_home else home_id
         if scope == TEAM:
-            values = team_values(snap, sid, stat, st)
-            display = snap.team_names.get(sid, q.event.home if q.subject == "home" else q.event.away)
+            values = team_values(snap, sid, stat, st, before)
+            display = snap.team_names.get(sid, li.subject)
             min_games = st.min_games
         else:
-            values = player_values(snap, sid, stat, st)
-            display = snap.player_names.get(sid, q.subject)
+            values = player_values(snap, sid, stat, st, before)
+            display = snap.player_names.get(sid, li.subject)
             min_games = st.player_min_games
         threshold = int(round(line + 0.5))
         hits, run = count(values, threshold)
@@ -272,14 +294,14 @@ def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: dateti
         best_source = max(by_source, key=by_source.get)
         best = by_source[best_source]
         others = {s: o for s, o in by_source.items() if s != best_source}
-        fair_others = [fair_prob(o, unders[gk].get(s), st.outlier_margin) for s, o in others.items()]
+        fair_others = [fair_prob(o, unders.get(gk, {}).get(s), st.outlier_margin) for s, o in others.items()]
         p_market = statistics.median(fair_others) if fair_others else None
         p_model = expected = None
         if n:
             expected = models.expected(scope, stat, sid, team_id, opp, is_home)
             p_model = models.prob(scope, stat, sid, team_id, opp, is_home, threshold)
-        common = dict(event_key=q.event.key, home=snap.team_names.get(home_id, q.event.home),
-                      away=snap.team_names.get(away_id, q.event.away), start=q.event.start, scope=scope,
+        common = dict(event_key=li.event_key, home=snap.team_names.get(home_id, li.home),
+                      away=snap.team_names.get(away_id, li.away), start=li.start, scope=scope,
                       subject=display, stat=stat, line=line, hits=hits, n=n, run=run,
                       best_odds=best, best_source=best_source, other_odds=others,
                       p_streak=(hits + 2) / (n + 4) if n else None, p_model=p_model, p_market=p_market,

@@ -19,6 +19,7 @@ from oddsbot.streaks import (MODEL, OUTLIER, StreakPick, StreakSettings, compute
 from oddsbot.tracking import format_balance, format_daily, settle_picks
 
 from .synth import START_TS, build
+from oddsbot.notify import MADRID as MADRID_TZ
 
 NOW = datetime.fromtimestamp(START_TS, timezone.utc) + timedelta(days=800)
 KICKOFF = NOW + timedelta(hours=8)
@@ -396,3 +397,73 @@ def test_recalibration():
                                 (1, "jugadores", SHOTS): _overconfident_bins(2)})
     cal = Calibration.fit(rep)
     assert cal.apply("jugadores", SHOTS, 0.85) < 0.82 and cal.apply("equipos", SHOTS, 0.85) == 0.85
+
+
+# ---------------------------------------------------------------- odds archive and simulation
+def _past_match_quotes(snap, eid, line, best, other):
+    """Quotes for a match that is already in the history, as they would have been seen before it."""
+    m = snap.matches[eid]
+    start = datetime.fromtimestamp(m["ts"], timezone.utc)
+    names = {1: "Athletic Club", 2: "Real Betis"}
+    home, away = snap.team_names[m["home_id"]], snap.team_names[m["away_id"]]
+    out = []
+    for source, price in (("codere", best), ("bwin", other)):
+        ev = Event(source, "1", names.get(m["home_id"], home), names.get(m["away_id"], away), start, key=f"{source}:{eid}")
+        out.append(Quote(source=source, group=source, event=ev, stat=SHOTS, scope=TEAM, subject="home",
+                         subject_key="home", line=line, side=OVER, odds=price))
+    return out, start
+
+
+def test_archive_keeps_price_changes_and_replays_any_moment(league, tmp_path):
+    from oddsbot.archive import Archive
+    from oddsbot.streaks import Resolver, gather
+    snap, _ = league
+    eid = max(snap.matches)
+    quotes, start = _past_match_quotes(snap, eid, 10.5, 2.10, 1.90)
+    arch = Archive(str(tmp_path / "a.sqlite"))
+    seen_at = start - timedelta(hours=6)
+    lines = gather(quotes, Resolver(snap, StreakSettings()), seen_at)
+    assert arch.record(*lines, now=start.timestamp() - 5 * 3600) == 2
+    assert arch.record(*lines, now=start.timestamp() - 4 * 3600) == 0          # unchanged: nothing stored
+    quotes[0].odds = 2.40                                                     # Codere moves 1 h before
+    assert arch.record(*gather(quotes, Resolver(snap, StreakSettings()), seen_at),
+                       now=start.timestamp() - 3600) == 1
+    m = snap.matches[eid]
+    day = start.astimezone(MADRID_TZ).date()
+    assert arch.matches() == [(m["home_id"], m["away_id"], day, int(start.timestamp()))]
+    at = lambda moment: next(iter(arch.lines_at(m["home_id"], m["away_id"], day, moment)[0].values()))  # noqa
+    assert at("3") == {"codere": 2.10, "bwin": 1.90}
+    assert at("cierre")["codere"] == 2.40 and at("primera")["codere"] == 2.10
+    assert arch.lines_at(m["home_id"], m["away_id"], day, "6")[0] == {}        # nothing seen yet 6 h before
+    assert arch.size() == {"matches": 1, "lines": 2, "prices": 3}
+
+
+def test_simulation_replays_with_real_results_and_no_peeking(league, tmp_path):
+    from oddsbot import simulate
+    from oddsbot.archive import Archive
+    from oddsbot.model import ModelSettings
+    from oddsbot.streaks import Resolver, gather
+    snap, _ = league
+    arch = Archive(str(tmp_path / "a.sqlite"))
+    st = StreakSettings(list_min_ev=-1.0, max_est_odds=10, min_hit_rate=0.0, max_odds=50)
+    eids = sorted(snap.matches)[-6:]
+    for eid in eids:
+        quotes, start = _past_match_quotes(snap, eid, 9.5, 2.50, 1.50)
+        arch.record(*gather(quotes, Resolver(snap, st), start - timedelta(hours=6)), now=start.timestamp() - 5 * 3600)
+    picks, replayed = simulate.run(arch, snap, st, ModelSettings(), None, "3")
+    assert replayed == len(eids) and len(picks) == len(eids)
+    for sp in picks:
+        eid = next(e for e in eids if snap.matches[e]["home_id"] == sp.pick.home_id
+                   and snap.matches[e]["away_id"] == sp.pick.away_id
+                   and abs(snap.matches[e]["ts"] - sp.pick.start.timestamp()) < 60)
+        real = snap.team_match[(eid, sp.pick.home_id)][SHOTS]
+        assert sp.actual == real and sp.result == int(real >= 10)
+        assert sp.profit == (sp.pick.stake * 1.5 if sp.result else -sp.pick.stake)
+        # the streak only counts matches played before that one
+        before = [r for r in snap.team_series[sp.pick.home_id] if r["ts"] < snap.matches[eid]["ts"]][:20]
+        assert sp.pick.hits == sum(r[SHOTS] >= 10 for r in before) and sp.pick.n == len(before)
+    text = plain(simulate.format_report(picks, replayed, st, "3"))
+    assert "Simulación con 6 partidos" in text and "Total:" in text and "3 h antes" in text
+    cmp_text = plain(simulate.compare(arch, snap, StreakSettings(), ModelSettings(), None, "3"))
+    assert "← ahora" in cmp_text and cmp_text.count("/20 ·") == 12
+    assert "Ningún pick" in simulate.format_report([], 0, st, "cierre")

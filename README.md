@@ -27,6 +27,7 @@ Importe de cada apuesta según el EV: 10 € hasta +20 %, 15 € hasta +35 % y 2
 * `/balance`: ganancias y pérdidas de cada día en euros, en dos apartados: lo que tú apuestas
   (botón) y todo lo que recomienda el bot. Se actualiza solo unas horas después de cada partido.
 * `/resumen` y mensaje automático a las 10:00: resultados de ayer en euros y picks de hoy.
+* `/simular`: qué habría pasado en los partidos ya jugados con las cuotas que había.
 * `/estado`: si el bot funciona y qué ha leído.
 * Jugadores: ✅ titular / 🪑 suplente cuando ESPN publica las alineaciones (~1 h antes), y aviso si
   un jugador de un pick que te llegó no es titular.
@@ -44,6 +45,21 @@ docker compose up -d                                          # arrancar 24/7
 ```
 
 Otros comandos: `backtest` (el modelo frente a la racha pura en partidos pasados) y `balance`.
+
+### Simular con partidos ya jugados
+
+El bot guarda todas las cuotas que lee en `data/odds_archive.sqlite` (solo cuando cambian). Con
+eso, `simular` repite los partidos ya jugados: toma las cuotas que había 3 horas antes de cada
+partido, calcula los picks como lo haría el bot (racha y modelo solo con los partidos anteriores)
+y los liquida con el resultado real, en euros.
+
+```bash
+docker compose run --rm oddsbot python -m oddsbot simular                 # cuotas de 3 h antes
+docker compose run --rm oddsbot python -m oddsbot simular --momento cierre # última cuota antes del partido
+docker compose run --rm oddsbot python -m oddsbot simular --comparar       # y 12 combinaciones de reglas
+```
+En Telegram, `/simular` da el resumen. Solo funciona con partidos jugados después de que el bot
+empiece a guardar cuotas.
 Después de cambiar `config.yaml`: `git pull` y `docker compose restart`.
 Después de cambiar código: `git pull`, `docker compose build` y `docker compose up -d`.
 

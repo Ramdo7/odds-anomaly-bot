@@ -14,6 +14,15 @@ from .storage import Store, profit
 log = logging.getLogger(__name__)
 
 
+def actual_count(snap: Snapshot, event_id: int, scope: str, subject_id: int, stat: str) -> int | None:
+    """What a team / player did in a finished match; None if the player did not play."""
+    if scope == TEAM:
+        row = snap.team_match.get((event_id, subject_id))
+        return row.get(stat) if row else None
+    prow = next((p for p in snap.event_players.get(event_id, []) if p["player_id"] == subject_id), None)
+    return prow.get(stat) if prow else None
+
+
 def settle_picks(store: Store, snap: Snapshot, now: float | None = None) -> int:
     """Settle every finished pick whose match is already in the history. Returns how many."""
     now = now or time.time()
@@ -26,13 +35,8 @@ def settle_picks(store: Store, snap: Snapshot, now: float | None = None) -> int:
                 done += 1
             continue
         threshold = int(round(r["line"] + 0.5))
-        if r["scope"] == TEAM:
-            row = snap.team_match.get((eid, r["subject_id"]))
-            actual = row.get(r["stat"]) if row else None
-        else:
-            prow = next((p for p in snap.event_players.get(eid, []) if p["player_id"] == r["subject_id"]), None)
-            actual = prow.get(r["stat"]) if prow else None      # did not play: bookmakers void the bet
-        if actual is None:
+        actual = actual_count(snap, eid, r["scope"], r["subject_id"], r["stat"])
+        if actual is None:                                      # did not play: bookmakers void the bet
             store.settle(r["key"], -1, None)
         else:
             store.settle(r["key"], int(actual >= threshold), int(actual))

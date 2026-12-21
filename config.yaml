@@ -79,6 +79,7 @@ history:
 history_db: data/history.sqlite
 calibration_path: data/calibration.json
 db_path: data/picks.sqlite
+archive_path: data/odds_archive.sqlite   # todas las cuotas leídas, para "simular"
 
 # Versión del Socket.IO de Winamax (cambiar si Winamax empieza a rechazar las peticiones)
 winamax_version: "3.79.0"

@@ -7,6 +7,8 @@
   python -m oddsbot calibrate  # recalibrate the model now (the bot also does it once a day)
   python -m oddsbot backtest   # model vs pure streak on past matches
   python -m oddsbot balance    # euros won or lost per day
+  python -m oddsbot simular    # replay finished matches with the prices that were on offer
+      --momento 3 (hours before kick-off, default) | primera | cierre      --comparar (other rules)
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from .archive import Archive
 from .config import load_config, load_dotenv
 from .history import History
 from .http import make_client
@@ -38,6 +41,27 @@ def make_history(client, cfg: dict) -> History:
 
 def plain(text: str) -> str:
     return re.sub(r"</?b>", "", text)
+
+
+def make_archive(cfg: dict) -> Archive:
+    return Archive(cfg.get("archive_path", "data/odds_archive.sqlite"))
+
+
+def simulation_text(cfg: dict, snap, moment="3", compare: bool = False, show_picks: bool = True) -> str:
+    from . import simulate
+    from .calibration import Calibration
+    from .model import ModelSettings
+    st = StreakSettings.from_cfg(cfg)
+    ms = ModelSettings.from_cfg(cfg)
+    cal = Calibration.load(cfg.get("calibration_path", "data/calibration.json")) if st.calibrate else None
+    archive = make_archive(cfg)
+    picks, replayed = simulate.run(archive, snap, st, ms, cal, moment)
+    text = simulate.format_report(picks, replayed, st, moment, show_picks)
+    if compare and replayed:
+        text += "\n\n" + simulate.compare(archive, snap, st, ms, cal, moment)
+    size = archive.size()
+    return text + (f"\n\nArchivo de cuotas: {size['matches']} partidos, {size['lines']} líneas, "
+                   f"{size['prices']} precios guardados.")
 
 
 def run_calibration(cfg: dict, snap) -> str:
@@ -70,7 +94,7 @@ async def calibration_loop(cfg: dict, history: History) -> None:
         await asyncio.sleep(3600)
 
 
-def command_handler(cfg: dict, state: BotState, store: Store):
+def command_handler(cfg: dict, state: BotState, store: Store, history: History | None = None):
     st = StreakSettings.from_cfg(cfg)
 
     async def handle(text: str) -> list[str]:
@@ -78,10 +102,17 @@ def command_handler(cfg: dict, state: BotState, store: Store):
         today = datetime.now(MADRID).date()
         if cmd == "/balance":
             return [format_balance(store)]
+        if cmd == "/simular":
+            if history is None:
+                return ["No disponible."]
+            text = await asyncio.to_thread(simulation_text, cfg, history.snapshot(), "3", False, False)
+            return [text[i:i + 3900] for i in range(0, len(text), 3900)]
         if cmd not in ("/rachas", "/hoy", "/manana", "/mañana", "/resumen", "/estado"):
             return ["Comandos:\n/rachas — picks de hoy: cuota justa, cuota de cada casa e importe\n"
                     "/manana — picks de mañana\n/balance — ganancias y pérdidas de cada día en euros\n"
-                    "/resumen — resultados de ayer y picks de hoy\n/estado — estado del bot"]
+                    "/resumen — resultados de ayer y picks de hoy\n"
+                    "/simular — qué habría pasado en los partidos ya jugados con las cuotas que había\n"
+                    "/estado — estado del bot"]
         if not state.last_cycle:
             return ["⏳ Calculando… el primer ciclo aún no ha terminado (tarda un par de minutos)."]
         if cmd == "/estado":
@@ -139,13 +170,15 @@ async def cmd_run(cfg: dict) -> None:
             await tg.set_commands()
         except Exception as e:
             log.warning("could not register Telegram commands: %r", e)
-        commands = asyncio.create_task(tg.poll_commands(command_handler(cfg, state, store), button_handler(store)))
+        commands = asyncio.create_task(tg.poll_commands(command_handler(cfg, state, store, history),
+                                                        button_handler(store)))
+        archive = make_archive(cfg)
         calib = asyncio.create_task(calibration_loop(cfg, history))
         try:
             while True:
                 started = time.monotonic()
                 try:
-                    sent = await run_cycle(client, cfg, store, tg, history=history, state=state)
+                    sent = await run_cycle(client, cfg, store, tg, history=history, state=state, archive=archive)
                     log.info("alerts sent: %d", len(sent))
                 except Exception:
                     log.exception("cycle failed")
@@ -228,13 +261,22 @@ def cmd_backtest(cfg: dict) -> None:
         print(format_report(run(snap, StreakSettings.from_cfg(cfg), ModelSettings.from_cfg(cfg))))
 
 
+def cmd_simular(cfg: dict, moment: str, compare: bool) -> None:
+    snap = _snapshot(cfg)
+    if snap.matches:
+        print(plain(simulation_text(cfg, snap, moment, compare)))
+
+
 def cmd_balance(cfg: dict) -> None:
     print(plain(format_balance(Store(cfg["db_path"]))))
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="oddsbot")
-    p.add_argument("command", choices=["run", "rachas", "check", "sync", "calibrate", "backtest", "balance"])
+    p.add_argument("command", choices=["run", "rachas", "check", "sync", "calibrate", "backtest", "balance",
+                                       "simular"])
+    p.add_argument("--momento", default="3", help="simular: hours before kick-off, 'primera' or 'cierre'")
+    p.add_argument("--comparar", action="store_true", help="simular: also try other rules")
     p.add_argument("--config", default="config.yaml")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
@@ -243,7 +285,9 @@ def main() -> None:
     logging.getLogger("curl_cffi").setLevel(logging.WARNING)
     load_dotenv()
     cfg = load_config(args.config)
-    if args.command in ("calibrate", "backtest", "balance"):
+    if args.command == "simular":
+        cmd_simular(cfg, args.momento, args.comparar)
+    elif args.command in ("calibrate", "backtest", "balance"):
         {"calibrate": cmd_calibrate, "backtest": cmd_backtest, "balance": cmd_balance}[args.command](cfg)
     else:
         asyncio.run({"run": cmd_run, "rachas": cmd_rachas, "check": cmd_check, "sync": cmd_sync}[args.command](cfg))

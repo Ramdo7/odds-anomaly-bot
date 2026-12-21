@@ -236,6 +236,7 @@ class Telegram:
                 {"command": "manana", "description": "Picks de mañana"},
                 {"command": "balance", "description": "Ganancias y pérdidas de cada día en euros"},
                 {"command": "resumen", "description": "Resultados de ayer y picks de hoy"},
+                {"command": "simular", "description": "Qué habría pasado en los partidos ya jugados"},
                 {"command": "estado", "description": "Estado del bot"},
             ]})
 

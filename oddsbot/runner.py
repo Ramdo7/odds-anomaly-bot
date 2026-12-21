@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from curl_cffi.requests import AsyncSession
 
+from .archive import Archive
 from .calibration import Calibration
 from .history import History
 from .matching import assign_event_keys, assign_player_keys
@@ -23,7 +24,7 @@ from .sources.codere import Codere
 from .sources.paf import Paf
 from .sources.winamax import Winamax
 from .storage import Store
-from .streaks import StreakPick, StreakSettings, compute, is_alert, todays
+from .streaks import Resolver, StreakPick, StreakSettings, evaluate, gather, is_alert, todays
 from .tracking import format_daily, settle_picks
 
 log = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ async def maybe_daily_summary(cfg: dict, store: Store, telegram: Telegram, picks
 
 async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Telegram,
                     dry_run: bool = False, history: History | None = None,
-                    state: BotState | None = None) -> list[StreakPick]:
+                    state: BotState | None = None, archive: Archive | None = None) -> list[StreakPick]:
     """Returns the picks pushed in this cycle (dry run: every pick, nothing sent or stored)."""
     st = StreakSettings.from_cfg(cfg)
     quotes = await collect(build_sources(client, cfg), cfg)
@@ -163,7 +164,13 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
     except Exception as e:
         log.warning("history sync failed: %r", e)
     snap = history.snapshot()
-    picks = compute(quotes, snap, st, datetime.now(timezone.utc), models=get_models(cfg, snap, history, state))
+    overs, unders, info = gather(quotes, Resolver(snap, st), datetime.now(timezone.utc))
+    picks = evaluate(overs, unders, info, snap, st, get_models(cfg, snap, history, state))
+    if archive is not None and not dry_run:      # every price, to replay matches later (simular)
+        try:
+            log.info("odds archive: %d prices changed", archive.record(overs, unders, info))
+        except Exception as e:
+            log.warning("odds archive failed: %r", e)
     if (cfg.get("lineups") or {}).get("enabled", True) and hasattr(history, "lineup"):
         try:
             await add_lineups(picks, history, lineup_minutes)
