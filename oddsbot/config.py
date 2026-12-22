@@ -24,5 +24,6 @@ def load_config(path: str = "config.yaml") -> dict:
     cfg.setdefault("lookahead_hours", 48)
     cfg.setdefault("sources", {"codere": True, "paf": True, "winamax": True, "bwin": True})
     cfg.setdefault("db_path", os.environ.get("DB_PATH", "data/picks.sqlite"))
-    cfg.setdefault("league", {"name": "LaLiga", "espn": "esp.1"})
+    if "leagues" not in cfg:                      # older config.yaml with a single "league:"
+        cfg["leagues"] = [cfg.get("league") or {"name": "LaLiga", "espn": "esp.1"}]
     return cfg

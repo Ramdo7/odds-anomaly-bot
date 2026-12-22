@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -65,6 +65,56 @@ class StreakSettings:
         if "stakes" in cfg:
             s["stake_levels"] = [[lvl.get("up_to_ev"), lvl["eur"]] for lvl in cfg["stakes"]]
         return cls(**{k: v for k, v in s.items() if k in cls.__dataclass_fields__})
+
+
+LEAGUE_NAMES = {"esp.1": "LaLiga", "eng.1": "Premier League", "ita.1": "Serie A", "ger.1": "Bundesliga",
+                "fra.1": "Ligue 1"}
+
+
+def _settings_kwargs(raw: dict) -> dict:
+    """config keys (picks: / out_of_market: / stakes:) -> StreakSettings field names."""
+    out = {}
+    for k, v in raw.items():
+        if k == "stakes":
+            out["stake_levels"] = [[lvl.get("up_to_ev"), lvl["eur"]] for lvl in v]
+        elif k == "out_of_market":
+            for kk, vv in v.items():
+                out["outliers" if kk == "enabled" else f"outlier_{kk}"] = vv
+        else:
+            out[k] = v
+    names = {f.name for f in fields(StreakSettings)}
+    return {k: v for k, v in out.items() if k in names}
+
+
+class Rules:
+    """The settings of each league: the common ones (picks:, out_of_market:, stakes:) with the
+    league's own `rules:` from config.yaml on top."""
+
+    def __init__(self, base: StreakSettings, overrides: dict | None = None):
+        self.base = base
+        self.overrides = overrides or {}         # ESPN code -> {setting: value}
+        self._cache: dict = {}
+
+    @classmethod
+    def from_cfg(cls, cfg: dict) -> "Rules":
+        overrides = {lg.get("espn", "esp.1"): _settings_kwargs(lg.get("rules") or {})
+                     for lg in cfg.get("leagues") or [] if lg.get("rules")}
+        return cls(StreakSettings.from_cfg(cfg), overrides)
+
+    def get(self, league: str | None) -> StreakSettings:
+        if league not in self._cache:
+            self._cache[league] = replace(self.base, **self.overrides.get(league, {}))
+        return self._cache[league]
+
+    def with_league(self, league: str, **changes) -> "Rules":
+        """A copy where one league uses other values (simulation of other strategies)."""
+        overrides = {k: dict(v) for k, v in self.overrides.items()}
+        overrides.setdefault(league, {}).update(changes)
+        return Rules(self.base, overrides)
+
+
+def as_rules(st) -> Rules:
+    return st if isinstance(st, Rules) else Rules(st)
 
 
 def stake_for(ev: float, st: StreakSettings) -> float:
@@ -152,22 +202,27 @@ def count(values: list[int], threshold: int) -> tuple[int, int]:
 
 
 class Resolver:
-    """Map bookmaker team / player names to ESPN ids."""
+    """Map bookmaker team / player names to ESPN ids (teams: only within the match's league)."""
 
-    def __init__(self, snap: Snapshot, st: StreakSettings):
+    def __init__(self, snap: Snapshot, st: StreakSettings, league_codes: dict | None = None):
         self.snap, self.st = snap, st
+        self.league_codes = league_codes or {}          # bookmaker league name ("Serie A") -> ESPN code
         self._team_cache: dict = {}
         self._player_cache: dict = {}
 
-    def team(self, name: str):
-        if name not in self._team_cache:
+    def team(self, name: str, league_name: str = ""):
+        code = self.league_codes.get(league_name)
+        key = (name, code)
+        if key not in self._team_cache:
+            team_league = getattr(self.snap, "team_league", None) or {}
+            candidates = [t for t in self.snap.team_names if team_league.get(t) == code] if code else []
             best, score = None, 0.0
-            for tid, tname in self.snap.team_names.items():
-                s = team_similarity(name, tname)
+            for tid in candidates or self.snap.team_names:
+                s = team_similarity(name, self.snap.team_names[tid])
                 if s > score:
                     best, score = tid, s
-            self._team_cache[name] = best if score >= self.st.min_team_match else None
-        return self._team_cache[name]
+            self._team_cache[key] = best if score >= self.st.min_team_match else None
+        return self._team_cache[key]
 
     def player(self, name: str, team_ids: tuple):
         """(player id, his team id) or (None, None)."""
@@ -187,7 +242,7 @@ class Resolver:
 
     def locate(self, q: Quote):
         """(home_id, away_id, subject id, subject's team id) of a quote, or None."""
-        home_id, away_id = self.team(q.event.home), self.team(q.event.away)
+        home_id, away_id = self.team(q.event.home, q.event.league), self.team(q.event.away, q.event.league)
         if not home_id or not away_id or home_id == away_id:
             return None
         if q.scope == TEAM:
@@ -256,19 +311,26 @@ def gather(quotes: list[Quote], res: Resolver, now: datetime):
     return overs, unders, info
 
 
-def compute(quotes: list[Quote], snap: Snapshot, st: StreakSettings, now: datetime,
-            ms: ModelSettings | None = None, models: ModelSet | None = None) -> PickList:
-    """Model picks and out-of-market prices, best line per team/player and market, by EV."""
-    res = Resolver(snap, st)
+def compute(quotes: list[Quote], snap: Snapshot, st, now: datetime,
+            ms: ModelSettings | None = None, models: ModelSet | None = None,
+            league_codes: dict | None = None) -> PickList:
+    """Model picks and out-of-market prices, best line per team/player and market, by EV.
+    st: StreakSettings (same rules everywhere) or Rules (rules per league)."""
+    rules = as_rules(st)
+    st = rules.base
+    res = Resolver(snap, st, league_codes)
     if models is None:
         models = ModelSet(snap, ms or ModelSettings(player_min_minutes=st.player_min_minutes))
     overs, unders, info = gather(quotes, res, now)
-    return evaluate(overs, unders, info, snap, st, models)
+    return evaluate(overs, unders, info, snap, rules, models)
 
 
-def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st: StreakSettings, models: ModelSet,
+def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st, models: ModelSet,
              before: float | None = None) -> PickList:
-    """The picks of a set of lines. before: only use matches played before this time (simulation)."""
+    """The picks of a set of lines. st: StreakSettings or Rules (per league).
+    before: only use matches played before this time (simulation)."""
+    rules = as_rules(st)
+    team_league = getattr(snap, "team_league", None) or {}
     picks = PickList()
     picks.prices = {f"{h}-{a}-{d:%Y%m%d}|{sc}|{sid}|{stt}|{ln}": max(by.values())
                     for (h, a, d, sc, sid, stt, ln), by in overs.items() if by}
@@ -276,6 +338,8 @@ def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st: StreakSe
         if not by_source:
             continue
         home_id, away_id, _, scope, sid, stat, line = gk
+        league = team_league.get(home_id) or "esp.1"
+        st = rules.get(league)
         li = info[gk]
         team_id = li.team_id
         is_home = team_id == home_id
@@ -305,7 +369,8 @@ def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st: StreakSe
                       subject=display, stat=stat, line=line, hits=hits, n=n, run=run,
                       best_odds=best, best_source=best_source, other_odds=others,
                       p_streak=(hits + 2) / (n + 4) if n else None, p_model=p_model, p_market=p_market,
-                      expected=expected, home_id=home_id, away_id=away_id, subject_id=sid, team_id=team_id)
+                      expected=expected, home_id=home_id, away_id=away_id, subject_id=sid, team_id=team_id,
+                      league=league)
         if not (st.min_odds <= best <= st.max_odds):
             continue
 
@@ -340,8 +405,10 @@ def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st: StreakSe
     return picks
 
 
-def is_alert(pk: StreakPick, st: StreakSettings) -> bool:
-    """Pushed to Telegram automatically?"""
+def is_alert(pk: StreakPick, st) -> bool:
+    """Pushed to Telegram automatically? st: StreakSettings or Rules (per league)."""
+    if isinstance(st, Rules):
+        st = st.get(pk.league)
     if pk.method == OUTLIER:
         return pk.ev >= max(st.alert_min_ev, st.outlier_min_ev)
     return pk.ev >= st.alert_min_ev and 1 + len(pk.other_odds) >= st.alert_min_books

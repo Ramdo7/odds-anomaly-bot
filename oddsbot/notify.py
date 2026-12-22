@@ -63,6 +63,14 @@ def lineup_text(pk) -> str:
     return ""
 
 
+LEAGUE_TAGS = {"esp.1": "🇪🇸 LaLiga", "eng.1": "🏴 Premier", "ita.1": "🇮🇹 Serie A",
+               "ger.1": "🇩🇪 Bundesliga", "fra.1": "🇫🇷 Ligue 1"}
+
+
+def league_tag(pk) -> str:
+    return LEAGUE_TAGS.get(getattr(pk, "league", None) or "", "⚽")
+
+
 def format_pick_alert(pk) -> str:
     """Automatic Telegram alert for one pick."""
     outlier = pk.method == "outlier"
@@ -70,7 +78,7 @@ def format_pick_alert(pk) -> str:
     lines = [
         f"{head} · EV {pct(pk.ev)}",
         f"<b>{html.escape(bet_text(pk))}</b>",
-        f"⚽ {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff(pk.start)}",
+        f"{league_tag(pk)} · {html.escape(pk.home)} - {html.escape(pk.away)} · {kickoff(pk.start)}",
     ]
     if lineup_text(pk):
         lines.append(lineup_text(pk))
@@ -126,7 +134,7 @@ def format_pick_list_parts(picks: list, title: str) -> list[tuple[str, list]]:
     number = 0
     for items in by_match.values():
         first = items[0]
-        title_row = (f"⚽ <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
+        title_row = (f"{league_tag(first)} · <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
                      f"{first.start.astimezone(MADRID):%H:%M}")
         rows = []
         for pk in items:

@@ -1,13 +1,13 @@
-# Bot de cuotas erróneas · LaLiga
+# Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga y Ligue 1
 
-Bot de Telegram que vigila Codere, Paf, Winamax y bwin en los partidos de LaLiga y avisa de
+Bot de Telegram que vigila Codere, Paf, Winamax y bwin en las 5 grandes ligas europeas y avisa de
 dos tipos de oportunidad:
 
 1. **Picks del modelo 🎯.** Para cada línea de "más de" que ofrecen las casas, el modelo calcula
    la probabilidad del suceso a partir del histórico de ESPN. Tiene en cuenta el ritmo del
    equipo o del jugador, el rival, si juega en casa o fuera y la forma reciente, y se recalibra
    cada día con sus propios resultados. Un pick sale si cumple las tres condiciones:
-   * **racha** de 12/20 o mejor en sus últimos 20 partidos de LaLiga;
+   * **racha** de 12/20 o mejor en sus últimos 20 partidos de liga;
    * **cuota justa** del modelo de 2,00 o menos;
    * **EV** = mejor cuota × probabilidad − 1 de +10 % o más.
 2. **Cuotas fuera de mercado ⚠️.** Una casa paga claramente más que las demás por lo mismo. La
@@ -18,6 +18,10 @@ faltas cometidas y faltas recibidas de cada jugador (solo partidos de 60+ minuto
 
 Importe de cada apuesta según el EV: 10 € hasta +20 %, 15 € hasta +35 % y 20 € por encima
 (`stakes:` en `config.yaml`).
+
+**Reglas por liga:** las de `picks:` valen para todas; cada liga de `leagues:` puede cambiar las que
+quiera con `rules:` (por ejemplo `rules: {min_hit_rate: 0.70, list_min_ev: 0.20}`).
+`simular --comparar` dice qué reglas habrían ganado más en cada liga.
 
 ## Telegram
 
@@ -38,7 +42,7 @@ Importe de cada apuesta según el EV: 10 € hasta +20 %, 15 € hasta +35 % y 2
 cp .env.example .env      # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, BWIN_ACCESS_ID
 docker compose build
 docker compose run --rm oddsbot python -m oddsbot check       # ¿llega a ESPN y a cada casa?
-docker compose run --rm oddsbot python -m oddsbot sync        # histórico de LaLiga (la 1.ª vez, unos minutos)
+docker compose run --rm oddsbot python -m oddsbot sync        # histórico de las 5 ligas (la 1.ª vez, ~10 minutos)
 docker compose run --rm oddsbot python -m oddsbot calibrate   # recalibración inicial (unos 2 minutos)
 docker compose run --rm oddsbot python -m oddsbot rachas      # ver los picks sin enviar nada
 docker compose up -d                                          # arrancar 24/7
@@ -56,7 +60,7 @@ y los liquida con el resultado real, en euros.
 ```bash
 docker compose run --rm oddsbot python -m oddsbot simular                 # cuotas de 3 h antes
 docker compose run --rm oddsbot python -m oddsbot simular --momento cierre # última cuota antes del partido
-docker compose run --rm oddsbot python -m oddsbot simular --comparar       # y 12 combinaciones de reglas
+docker compose run --rm oddsbot python -m oddsbot simular --comparar       # 12 combinaciones de reglas en cada liga
 ```
 En Telegram, `/simular` da el resumen. Solo funciona con partidos jugados después de que el bot
 empiece a guardar cuotas.
@@ -68,7 +72,7 @@ Después de cambiar código: `git pull`, `docker compose build` y `docker compos
 | Archivo | Qué hace |
 |---|---|
 | `oddsbot/sources/` | Lectura de cada casa (Codere, Paf, Winamax, bwin) |
-| `oddsbot/history.py` | Histórico de LaLiga desde la API pública de ESPN, en `data/history.sqlite` |
+| `oddsbot/history.py` | Histórico de las 5 ligas desde la API pública de ESPN, en `data/history.sqlite` |
 | `oddsbot/model.py` | Modelo: media de la liga × ataque del equipo × defensa del rival, casa/fuera |
 | `oddsbot/calibration.py` | Recalibración diaria con el backtest |
 | `oddsbot/streaks.py` | Picks del modelo, cuotas fuera de mercado e importes |

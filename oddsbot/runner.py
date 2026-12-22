@@ -24,7 +24,7 @@ from .sources.codere import Codere
 from .sources.paf import Paf
 from .sources.winamax import Winamax
 from .storage import Store
-from .streaks import Resolver, StreakPick, StreakSettings, evaluate, gather, is_alert, todays
+from .streaks import Resolver, Rules, StreakPick, StreakSettings, evaluate, gather, is_alert, todays
 from .tracking import format_daily, settle_picks
 
 log = logging.getLogger(__name__)
@@ -36,18 +36,33 @@ def build_sources(client: AsyncSession, cfg: dict) -> list[Source]:
     return [cls(client, cfg) for name, cls in SOURCE_CLASSES.items() if cfg["sources"].get(name, True)]
 
 
+DEFAULT_LEAGUES = [{"name": "LaLiga", "espn": "esp.1"}]
+
+
+def enabled_leagues(cfg: dict) -> list[dict]:
+    return [lg for lg in cfg.get("leagues") or DEFAULT_LEAGUES if lg.get("enabled", True)]
+
+
+def league_codes(cfg: dict) -> dict:
+    """Bookmaker league name ("Serie A") -> ESPN code ("ita.1")."""
+    return {lg["name"]: lg.get("espn", "esp.1") for lg in cfg.get("leagues") or DEFAULT_LEAGUES}
+
+
 async def _events_for(src: Source, cfg: dict) -> list[Event]:
     now = datetime.now(timezone.utc)
     horizon = now + timedelta(hours=cfg["lookahead_hours"])
-    try:
-        evs = await src.list_events(cfg["league"])
-    except BwinMissingKey as e:
-        log.warning("%s skipped: %s", src.name, e)
-        return []
-    except Exception as e:
-        log.warning("%s: listing LaLiga failed: %r", src.name, e)
-        return []
-    return [e for e in evs if now < e.start <= horizon]
+    out = []
+    for league in enabled_leagues(cfg):
+        try:
+            evs = await src.list_events(league)
+        except BwinMissingKey as e:
+            log.warning("%s skipped: %s", src.name, e)
+            return []
+        except Exception as e:
+            log.warning("%s: listing %s failed: %r", src.name, league["name"], e)
+            continue
+        out += [e for e in evs if now < e.start <= horizon]
+    return out
 
 
 async def _quotes_for(src: Source, event: Event) -> list[Quote]:
@@ -145,9 +160,9 @@ async def maybe_daily_summary(cfg: dict, store: Store, telegram: Telegram, picks
     today = now.date()
     if now.hour < ds.get("hour", 10) or store.get_meta("daily_summary") == today.isoformat():
         return
-    st = StreakSettings.from_cfg(cfg)
+    rules = Rules.from_cfg(cfg)
     today_picks = todays(picks, today)
-    for msg in format_daily(today, store, today_picks, [p for p in today_picks if is_alert(p, st)]):
+    for msg in format_daily(today, store, today_picks, [p for p in today_picks if is_alert(p, rules)]):
         await telegram.send(msg)
     store.set_meta("daily_summary", today.isoformat())
 
@@ -156,7 +171,7 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
                     dry_run: bool = False, history: History | None = None,
                     state: BotState | None = None, archive: Archive | None = None) -> list[StreakPick]:
     """Returns the picks pushed in this cycle (dry run: every pick, nothing sent or stored)."""
-    st = StreakSettings.from_cfg(cfg)
+    rules = Rules.from_cfg(cfg)
     quotes = await collect(build_sources(client, cfg), cfg)
     lineup_minutes = (cfg.get("lineups") or {}).get("minutes_before", 90)
     try:
@@ -164,8 +179,8 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
     except Exception as e:
         log.warning("history sync failed: %r", e)
     snap = history.snapshot()
-    overs, unders, info = gather(quotes, Resolver(snap, st), datetime.now(timezone.utc))
-    picks = evaluate(overs, unders, info, snap, st, get_models(cfg, snap, history, state))
+    overs, unders, info = gather(quotes, Resolver(snap, rules.base, league_codes(cfg)), datetime.now(timezone.utc))
+    picks = evaluate(overs, unders, info, snap, rules, get_models(cfg, snap, history, state))
     if archive is not None and not dry_run:      # every price, to replay matches later (simular)
         try:
             log.info("odds archive: %d prices changed", archive.record(overs, unders, info))
@@ -177,7 +192,7 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
         except Exception as e:
             log.warning("line-ups failed: %r", e)
     log.info("picks: %d (%d out of market), %d with alert", len(picks),
-             sum(p.method == "outlier" for p in picks), sum(is_alert(p, st) for p in picks))
+             sum(p.method == "outlier" for p in picks), sum(is_alert(p, rules) for p in picks))
     if state is not None:
         state.picks = picks
         state.last_cycle = datetime.now(timezone.utc)
@@ -195,7 +210,7 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
 
     sent = []
     for pk in picks:
-        if not is_alert(pk, st) or not store.should_push(pk):
+        if not is_alert(pk, rules) or not store.should_push(pk):
             continue
         store.track_picks([pk], "push")
         pid = store.pick_id("list", pk)          # the button marks the same pick as in /rachas

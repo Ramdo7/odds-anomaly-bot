@@ -1,10 +1,10 @@
 # ============================================================================
-#  Bot de cuotas erróneas · LaLiga
+#  Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga y Ligue 1
 #  Tras cambiar algo aquí: git pull en el servidor y  docker compose restart
 # ============================================================================
 
-# Cada cuántos segundos se leen las casas
-poll_seconds: 180
+# Cada cuántos segundos se leen las casas (con 5 ligas, cada lectura tarda 1-3 minutos)
+poll_seconds: 300
 # Solo partidos que empiezan en las próximas N horas
 lookahead_hours: 48
 
@@ -18,6 +18,8 @@ sources:
 # ---------------------------------------------------------------------------
 # 1. Picks del modelo: el modelo calcula la probabilidad de cada suceso
 #    (ritmo del equipo o jugador, rival y campo) y se compara con la mejor cuota.
+#    Estas reglas valen para todas las ligas; cada liga puede cambiar las que quiera
+#    con "rules:" (ver abajo, en "leagues:").
 # ---------------------------------------------------------------------------
 picks:
   min_hit_rate: 0.60        # racha mínima: 12 de sus últimos 20 partidos de LaLiga
@@ -84,11 +86,39 @@ archive_path: data/odds_archive.sqlite   # todas las cuotas leídas, para "simul
 # Versión del Socket.IO de Winamax (cambiar si Winamax empieza a rechazar las peticiones)
 winamax_version: "3.79.0"
 
-# Identificadores de LaLiga en cada casa y en ESPN
-league:
-  name: LaLiga
-  espn: esp.1
-  codere: 2903511051                 # NodeId de la liga en NavigationService
-  paf: football/spain/la_liga        # ruta Kambi
-  winamax: "1/32/36"                 # deporte/categoría/torneo
-  bwin: 102829                       # competitionIds
+# Ligas: identificadores en ESPN y en cada casa (comprobados en sus webs el 20/12/2026).
+# enabled: false  -> la liga se deja de vigilar.
+# rules:          -> reglas propias de esa liga, encima de las comunes de "picks:", por ejemplo
+#   rules: {min_hit_rate: 0.70, list_min_ev: 0.20, max_est_odds: 1.60}
+#   (python -m oddsbot simular --comparar dice qué reglas habrían ganado más en cada liga)
+leagues:
+  - name: LaLiga
+    espn: esp.1
+    codere: 2903511051                 # NodeId de la liga en NavigationService
+    paf: football/spain/la_liga        # ruta Kambi
+    winamax: "1/32/36"                 # deporte/categoría/torneo
+    bwin: 102829                       # competitionIds
+  - name: Premier League
+    espn: eng.1
+    codere: 2817453708
+    paf: football/england/premier_league
+    winamax: "1/1/1"
+    bwin: 102841
+  - name: Serie A
+    espn: ita.1
+    codere: 2817453710
+    paf: football/italy/serie_a
+    winamax: "1/31/33"
+    bwin: 102846
+  - name: Bundesliga
+    espn: ger.1
+    codere: 3064276758
+    paf: football/germany/bundesliga
+    winamax: "1/30/42"
+    bwin: 102842
+  - name: Ligue 1
+    espn: fra.1
+    codere: 3009195442
+    paf: football/france/ligue_1
+    winamax: "1/7/4"
+    bwin: 102843

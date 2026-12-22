@@ -28,15 +28,16 @@ from .notify import (MADRID, Telegram, balance_buttons, bet_buttons, bet_text, f
                      format_pick_list, format_pick_list_parts, list_buttons, toggle_button)
 from .runner import BotState, build_sources, run_cycle
 from .storage import Store
-from .streaks import StreakSettings, is_alert, todays
+from .streaks import LEAGUE_NAMES, Rules, StreakSettings, is_alert, todays
 from .tracking import format_balance, format_daily, format_details
 
 log = logging.getLogger("oddsbot")
 
 
 def make_history(client, cfg: dict) -> History:
+    codes = [lg.get("espn", "esp.1") for lg in cfg["leagues"] if lg.get("enabled", True)]
     return History(client, cfg.get("history_db", "data/history.sqlite"), cfg.get("history") or {},
-                   [cfg["league"].get("espn", "esp.1")])
+                   list(dict.fromkeys(codes)) or ["esp.1"])
 
 
 def plain(text: str) -> str:
@@ -51,9 +52,9 @@ def simulation_text(cfg: dict, snap, moment="3", compare: bool = False, show_pic
     from . import simulate
     from .calibration import Calibration
     from .model import ModelSettings
-    st = StreakSettings.from_cfg(cfg)
+    st = Rules.from_cfg(cfg)
     ms = ModelSettings.from_cfg(cfg)
-    cal = Calibration.load(cfg.get("calibration_path", "data/calibration.json")) if st.calibrate else None
+    cal = Calibration.load(cfg.get("calibration_path", "data/calibration.json")) if st.base.calibrate else None
     archive = make_archive(cfg)
     picks, replayed = simulate.run(archive, snap, st, ms, cal, moment)
     text = simulate.format_report(picks, replayed, st, moment, show_picks)
@@ -95,7 +96,7 @@ async def calibration_loop(cfg: dict, history: History) -> None:
 
 
 def command_handler(cfg: dict, state: BotState, store: Store, history: History | None = None):
-    st = StreakSettings.from_cfg(cfg)
+    st = Rules.from_cfg(cfg)
 
     async def handle(text: str) -> list[str]:
         cmd = text.split()[0].split("@")[0].lower()
@@ -122,10 +123,13 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
             cal = Calibration.load(cfg.get("calibration_path", "data/calibration.json"))
             cal_txt = (f"recalibrado el {datetime.fromtimestamp(cal.fitted_at, MADRID):%d/%m %H:%M}" if cal
                        else "recalibración pendiente (se hace sola)")
-            h = state.history_counts
+            h = state.history_counts.get("leagues") or {}
+            per_league = ", ".join(f"{LEAGUE_NAMES.get(k, k)} {v}" for k, v in sorted(h.items()))
+            picks_by = Counter(LEAGUE_NAMES.get(p.league, p.league) for p in state.picks)
             return [f"✅ Último ciclo hace {ago} min\nCuotas leídas: {src or 'ninguna'}\n"
-                    f"Histórico: {(h.get('leagues') or {}).get('esp.1', h.get('with_stats', 0))} partidos de LaLiga\n"
-                    f"Modelo: {cal_txt}\nPicks ahora: {len(state.picks)}"]
+                    f"Histórico: {per_league or 'vacío'}\n"
+                    f"Modelo: {cal_txt}\nPicks ahora: {len(state.picks)}"
+                    + (f" ({', '.join(f'{k} {v}' for k, v in picks_by.most_common())})" if picks_by else "")]
         if cmd == "/resumen":
             today_picks = todays(state.picks, today)
             return format_daily(today, store, today_picks, [p for p in today_picks if is_alert(p, st)])
@@ -195,7 +199,7 @@ async def cmd_rachas(cfg: dict) -> None:
     async with make_client() as client:
         await run_cycle(client, cfg, Store(cfg["db_path"]), Telegram(client), dry_run=True,
                         history=make_history(client, cfg), state=state)
-    st = StreakSettings.from_cfg(cfg)
+    st = Rules.from_cfg(cfg)
     today = datetime.now(MADRID).date()
     for day, label in ((today, "hoy"), (today + timedelta(days=1), "mañana")):
         for msg in format_pick_list(todays(state.picks, day), f"Picks de {label}"):
@@ -212,8 +216,9 @@ async def cmd_sync(cfg: dict) -> None:
         history = make_history(client, cfg)
         t0 = time.monotonic()
         added = await history.sync(force=True)
-        print(f"{added} new matches in {time.monotonic() - t0:.0f}s; LaLiga matches stored: "
-              f"{history.counts()['leagues'].get('esp.1', 0)}")
+        per = history.counts()["leagues"]
+        print(f"{added} new matches in {time.monotonic() - t0:.0f}s; stored: "
+              + ", ".join(f"{LEAGUE_NAMES.get(k, k)} {per.get(k, 0)}" for k in history.leagues))
 
 
 async def cmd_check(cfg: dict) -> None:
@@ -221,22 +226,25 @@ async def cmd_check(cfg: dict) -> None:
         try:
             from .history import current_season
             h = make_history(client, cfg)
-            ids = await h.season_event_ids(h.leagues[0], current_season())
-            print(f"{'espn':8s} {'OK ' if ids else 'FAIL'} {len(ids)} LaLiga matches this season")
+            for code in h.leagues:
+                ids = await h.season_event_ids(code, current_season())
+                print(f"{'espn':8s} {'OK ' if ids else 'FAIL'} {LEAGUE_NAMES.get(code, code)}: "
+                      f"{len(ids)} matches this season")
         except Exception as e:
             print(f"{'espn':8s} FAIL {e!r}")
         for src in build_sources(client, cfg):
-            try:
-                evs = sorted(await src.list_events(cfg["league"]), key=lambda e: e.start)
-                ok = f"OK  {len(evs)} upcoming matches"
-                if evs:
-                    qs = await src.event_quotes(evs[0])
-                    kinds = Counter(f"{q.scope}/{q.stat}" for q in qs)
-                    ok += f", {len(qs)} prices in {evs[0].home} - {evs[0].away}: " + \
-                          ", ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
-                print(f"{src.name:8s} {ok}")
-            except Exception as e:
-                print(f"{src.name:8s} FAIL {e!r}")
+            for league in [lg for lg in cfg["leagues"] if lg.get("enabled", True)]:
+                try:
+                    evs = sorted(await src.list_events(league), key=lambda e: e.start)
+                    ok = f"OK  {len(evs)} upcoming"
+                    if evs:
+                        qs = await src.event_quotes(evs[0])
+                        kinds = Counter(f"{q.scope}/{q.stat}" for q in qs)
+                        ok += f", {len(qs)} prices in {evs[0].home} - {evs[0].away}: " + \
+                              ", ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
+                    print(f"{src.name:8s} {league['name']:15s} {ok}")
+                except Exception as e:
+                    print(f"{src.name:8s} {league['name']:15s} FAIL {e!r}")
 
 
 def _snapshot(cfg: dict):

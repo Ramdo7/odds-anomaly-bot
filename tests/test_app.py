@@ -465,7 +465,7 @@ def test_simulation_replays_with_real_results_and_no_peeking(league, tmp_path):
     text = plain(simulate.format_report(picks, replayed, st, "3"))
     assert "Simulación con 6 partidos" in text and "Total:" in text and "3 h antes" in text
     cmp_text = plain(simulate.compare(arch, snap, StreakSettings(), ModelSettings(), None, "3"))
-    assert "← ahora" in cmp_text and cmp_text.count("/20 ·") == 12
+    assert "← ahora" in cmp_text and 5 <= cmp_text.count("/20 ·") <= 6 and "Pocos datos" in cmp_text
     assert "Ningún pick" in simulate.format_report([], 0, st, "cierre")
 
 
@@ -543,3 +543,65 @@ def test_telegram_sends_the_extra_messages_of_a_button(monkeypatch):
     kinds = [k for k, _ in client.posts]
     assert kinds == ["answerCallbackQuery", "sendMessage", "sendMessage"]
     assert client.posts[1][1]["text"] == "mensaje 1"
+
+
+
+def test_rules_per_league(league):
+    import copy
+    from oddsbot.streaks import Rules
+    snap, _ = league
+    snap = copy.deepcopy(snap)
+    for t in snap.team_names:                                   # Athletic (1) and Betis (2) "play" in Serie A
+        snap.team_league[t] = "ita.1" if t in (1, 2) else "esp.1"
+    cfg = {"picks": {"min_hit_rate": 0.6}, "leagues": [
+        {"name": "LaLiga", "espn": "esp.1"},
+        {"name": "Serie A", "espn": "ita.1", "rules": {"min_hit_rate": 0.99, "stakes": [{"eur": 50}]}}]}
+    rules = Rules.from_cfg(cfg)
+    assert rules.get("esp.1").min_hit_rate == 0.6 and rules.get("ita.1").min_hit_rate == 0.99
+    assert rules.get("ita.1").stake_levels == [[None, 50]]
+    hot, _ = ladder(snap, 2)
+    qs = [quote("codere", TEAM, "away", SHOTS, hot, 4.0), quote("bwin", TEAM, "away", SHOTS, hot, 3.5)]
+    assert compute(qs, snap, StreakSettings(), NOW)                      # same rules everywhere: a pick
+    assert compute(qs, snap, rules, NOW) == []                          # Serie A asks for 99 %: none
+    relaxed = rules.with_league("ita.1", min_hit_rate=0.5)
+    pk = compute(qs, snap, relaxed, NOW)[0]
+    assert pk.league == "ita.1" and pk.stake == 50
+    assert rules.get("ita.1").min_hit_rate == 0.99                      # the original is untouched
+    assert "🇮🇹 Serie A" in format_pick_alert(pk)
+
+
+def test_teams_are_matched_inside_their_league(league):
+    import copy
+    from oddsbot.streaks import Resolver
+    snap, _ = league
+    snap = copy.deepcopy(snap)
+    snap.team_names[99] = "Real Betis B"                               # a look-alike in another league
+    for t in snap.team_names:
+        snap.team_league[t] = "fra.1" if t == 99 else "esp.1"
+    res = Resolver(snap, StreakSettings(), {"LaLiga": "esp.1", "Ligue 1": "fra.1"})
+    assert res.team("Real Betis", "LaLiga") == 2 and res.team("Real Betis", "Ligue 1") == 99
+    assert res.team("Real Betis", "") in (2, 99)                        # unknown league: everything
+
+
+def test_compare_per_league(league, tmp_path):
+    import copy
+    from oddsbot import simulate
+    from oddsbot.archive import Archive
+    from oddsbot.model import ModelSettings
+    from oddsbot.streaks import Resolver, gather
+    snap, _ = league
+    snap = copy.deepcopy(snap)
+    for t in snap.team_names:
+        snap.team_league[t] = "eng.1" if t % 2 else "esp.1"
+    arch = Archive(str(tmp_path / "a.sqlite"))
+    st = StreakSettings(list_min_ev=-1.0, max_est_odds=10, min_hit_rate=0.0, max_odds=50)
+    for eid in sorted(snap.matches)[-10:]:
+        quotes, start = _past_match_quotes(snap, eid, 9.5, 2.50, 1.50)
+        arch.record(*gather(quotes, Resolver(snap, st), start - timedelta(hours=6)), now=start.timestamp() - 5 * 3600)
+    picks, replayed = simulate.run(arch, snap, st, ModelSettings(), None, "3")
+    report = plain(simulate.format_report(picks, replayed, st, "3", show_picks=False))
+    assert "🇪🇸 LaLiga" in report and "🏴 Premier" in report and "pocos datos" in report
+    eng_only, n_eng = simulate.run(arch, snap, st, ModelSettings(), None, "3", league="eng.1")
+    assert eng_only and all(p.pick.league == "eng.1" for p in eng_only) and n_eng < replayed
+    cmp_text = plain(simulate.compare(arch, snap, StreakSettings(), ModelSettings(), None, "3"))
+    assert cmp_text.count("← ahora") == 2 and "🇪🇸 LaLiga" in cmp_text and "🏴 Premier" in cmp_text
