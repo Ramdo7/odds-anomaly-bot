@@ -93,6 +93,53 @@ def result_line(r) -> str:
             f"{odds(r['odds'])} → {money}")
 
 
+def pending_line(r) -> str:
+    from datetime import datetime
+    from .notify import MADRID, book, kickoff
+    stat = STAT_LABELS_ES.get(r["stat"], r["stat"])
+    thr = int(round(r["line"] + 0.5))
+    start = datetime.fromtimestamp(r["kickoff"], MADRID)
+    return (f"⏳ {kickoff(start)} · {html.escape(r['match'])}\n"
+            f"    {html.escape(r['subject'])} {thr}+ {stat} · {eur(r['stake'])} a {odds(r['odds'])} "
+            f"({book(r['source'])})")
+
+
+def format_details(store: Store, mine: bool, days_shown: int = 14) -> list[str]:
+    """Every pick of /balance one by one: pending first, then the settled ones by day."""
+    from datetime import datetime
+    from .notify import MADRID
+    title = "💸 <b>Tus apuestas</b>" if mine else "🤖 <b>Todo lo que recomienda el bot</b>"
+    rows = store.rows(mine)
+    if not rows:
+        return [f"{title}\nTodavía nada."
+                + ("\nMarca tus apuestas con el botón 💸 de /rachas o de los avisos." if mine else "")]
+    pending = [r for r in rows if r["result"] is None]
+    settled = [r for r in rows if r["result"] is not None]
+    lines = [f"📋 {title} · detalle", ""]
+    lines.append(f"<b>Pendientes de comprobar ({len(pending)})</b>" if pending else "<b>Pendientes</b>: ninguno")
+    lines += [pending_line(r) for r in pending]
+    by_day: dict = {}
+    for r in settled:
+        by_day.setdefault(datetime.fromtimestamp(r["kickoff"], MADRID).date(), []).append(r)
+    if by_day:
+        lines += ["", "<b>Ya comprobados</b>"]
+    shown = list(by_day.items())[-days_shown:]
+    for day, items in reversed(shown):
+        total = sum(profit(r) for r in items)
+        lines += ["", f"<b>{day:%d/%m}  {eur(total, sign=True)}</b>"]
+        lines += [result_line(r) for r in items]
+    if len(by_day) > days_shown:
+        lines.append(f"\n… y {len(by_day) - days_shown} días anteriores")
+    msgs, cur = [], ""
+    for line in lines:                       # Telegram: 4096 characters per message
+        if len(cur) + len(line) + 1 > 3800:
+            msgs.append(cur)
+            cur = f"📋 {title} · detalle (sigue)"
+        cur = f"{cur}\n{line}" if cur else line
+    msgs.append(cur)
+    return msgs
+
+
 def format_daily(today, store: Store, picks_today: list, alerts_today: list) -> list[str]:
     """Morning message: yesterday in euros, then today's picks."""
     yesterday = today - timedelta(days=1)

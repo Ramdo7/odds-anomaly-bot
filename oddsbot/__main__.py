@@ -24,12 +24,12 @@ from .archive import Archive
 from .config import load_config, load_dotenv
 from .history import History
 from .http import make_client
-from .notify import (MADRID, Telegram, bet_buttons, bet_text, format_pick_alert, format_pick_list,
-                     format_pick_list_parts, list_buttons, toggle_button)
+from .notify import (MADRID, Telegram, balance_buttons, bet_buttons, bet_text, format_pick_alert,
+                     format_pick_list, format_pick_list_parts, list_buttons, toggle_button)
 from .runner import BotState, build_sources, run_cycle
 from .storage import Store
 from .streaks import StreakSettings, is_alert, todays
-from .tracking import format_balance, format_daily
+from .tracking import format_balance, format_daily, format_details
 
 log = logging.getLogger("oddsbot")
 
@@ -101,7 +101,7 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
         cmd = text.split()[0].split("@")[0].lower()
         today = datetime.now(MADRID).date()
         if cmd == "/balance":
-            return [format_balance(store)]
+            return [(format_balance(store), balance_buttons())]
         if cmd == "/simular":
             if history is None:
                 return ["No disponible."]
@@ -145,6 +145,8 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
 def button_handler(store: Store):
     async def on_button(data: str, keyboard: list | None = None):
         action, _, raw = data.partition(":")
+        if action == "detail":                     # /balance: list every pick
+            return "Aquí tienes el detalle", None, format_details(store, mine=(raw == "mine"))
         if action not in ("bet", "unbet") or not raw.isdigit():
             return "?", None
         row = store.mark_bet(int(raw), action == "bet")

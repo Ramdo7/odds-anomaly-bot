@@ -171,6 +171,10 @@ def list_buttons(items: list) -> list:
     return out
 
 
+def balance_buttons() -> list:
+    return [[("📋 Detalle de lo recomendado", "detail:all")], [("📋 Detalle de tus apuestas", "detail:mine")]]
+
+
 def toggle_button(keyboard: list, data: str) -> list:
     """Flip the pressed button (💸 bet <-> ✅ unbet) and keep the rest of the keyboard as it was."""
     action, _, pid = data.partition(":")
@@ -264,10 +268,13 @@ class Telegram:
                         cq_chat = str(((cq.get("message") or {}).get("chat") or {}).get("id"))
                         if cq_chat == str(self.chat_id) and on_button:
                             keyboard = ((cq.get("message") or {}).get("reply_markup") or {}).get("inline_keyboard")
-                            answer, buttons = await on_button(cq.get("data") or "", keyboard)
+                            result = await on_button(cq.get("data") or "", keyboard)
+                            answer, buttons = result[0], result[1]
                             await self.answer_callback(cq["id"], answer)
                             if buttons is not None:
                                 await self.edit_buttons(cq["message"]["message_id"], buttons)
+                            for extra in (result[2] if len(result) > 2 else []):     # e.g. /balance details
+                                await self.send(extra)
                         continue
                     msg = upd.get("message") or {}
                     if str((msg.get("chat") or {}).get("id")) != str(self.chat_id):

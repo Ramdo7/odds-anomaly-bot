@@ -477,3 +477,69 @@ def test_team_fouls_committed_market(league):
     assert len(picks) == 1 and picks[0].scope == TEAM and picks[0].stat == FOULS_COMMITTED
     assert picks[0].hits / picks[0].n >= 0.6
     assert f"Real Betis {picks[0].threshold}+ faltas cometidas" in plain(format_pick_alert(picks[0]))
+
+
+def test_balance_details(tmp_path):
+    from oddsbot.__main__ import button_handler
+    store = Store(str(tmp_path / "p.sqlite"))
+    done = _pick(datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc), best=2.40, stake=15, sid=1)
+    lost = _pick(datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc), best=2.00, stake=10, sid=2)
+    waiting = _pick(datetime.now(timezone.utc) + timedelta(days=1), best=1.80, stake=10, sid=3)
+    store.track_picks([done, lost, waiting], "list")
+    store.settle(f"list|{done.market_key()}", 1, 12)
+    store.settle(f"list|{lost.market_key()}", 0, 8)
+    answer, buttons, msgs = asyncio.run(button_handler(store)("detail:all"))
+    text = plain("\n".join(msgs))
+    assert buttons is None and "detalle" in answer
+    assert "Pendientes de comprobar (1)" in text and "10 € a 1,80 (Codere)" in text
+    assert "19/12  +11 €" in text and "✅ Real Betis 10+ remates (hizo 12) · 15 € a 2,40 → +21 €" in text
+    assert "❌ Real Betis 10+ remates (hizo 8) · 10 € a 2,00 → −10 €" in text
+    mine = plain("\n".join(asyncio.run(button_handler(store)("detail:mine"))[2]))
+    assert "Todavía nada" in mine
+    store.mark_bet(store.pick_id("list", done), True)
+    mine = plain("\n".join(asyncio.run(button_handler(store)("detail:mine"))[2]))
+    assert "+21 €" in mine and "1,80" not in mine
+
+
+def test_telegram_sends_the_extra_messages_of_a_button(monkeypatch):
+    import json as _json
+    from oddsbot.notify import Telegram
+
+    class Resp:
+        def __init__(self, data, code=200):
+            self.status_code, self._data, self.text = code, data, _json.dumps(data)
+
+        def json(self):
+            return self._data
+
+    class Client:
+        def __init__(self):
+            self.posts, self.calls = [], 0
+
+        async def get(self, url, params=None, timeout=None):
+            self.calls += 1
+            if self.calls == 1:
+                return Resp({"result": [{"update_id": 1, "callback_query": {
+                    "id": "c1", "data": "detail:all", "message": {"message_id": 5, "chat": {"id": 42}}}}]})
+            raise asyncio.CancelledError
+
+        async def post(self, url, json=None):
+            self.posts.append((url.rsplit("/", 1)[1], json))
+            return Resp({"result": {"message_id": 9}})
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    client = Client()
+    tg = Telegram(client)
+
+    async def on_button(data, keyboard):
+        return "ok", None, ["mensaje 1", "mensaje 2"]
+
+    async def handler(text):
+        return []
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tg.poll_commands(handler, on_button))
+    kinds = [k for k, _ in client.posts]
+    assert kinds == ["answerCallbackQuery", "sendMessage", "sendMessage"]
+    assert client.posts[1][1]["text"] == "mensaje 1"
