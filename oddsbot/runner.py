@@ -21,6 +21,7 @@ from .notify import MADRID, Telegram, bet_buttons, format_pick_alert, odds
 from .sources.base import Source
 from .sources.bwin import Bwin, BwinMissingKey
 from .sources.codere import Codere
+from .sources.oddschecker import Oddschecker
 from .sources.paf import Paf
 from .sources.winamax import Winamax
 from .storage import Store
@@ -29,7 +30,8 @@ from .tracking import format_daily, settle_picks
 
 log = logging.getLogger(__name__)
 
-SOURCE_CLASSES = {"codere": Codere, "paf": Paf, "winamax": Winamax, "bwin": Bwin}
+SOURCE_CLASSES = {"codere": Codere, "paf": Paf, "winamax": Winamax, "bwin": Bwin,
+                  "oddschecker": Oddschecker}
 
 
 def build_sources(client: AsyncSession, cfg: dict) -> list[Source]:

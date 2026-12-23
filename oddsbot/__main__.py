@@ -26,6 +26,7 @@ from .history import History
 from .http import make_client
 from .notify import (MADRID, Telegram, balance_buttons, bet_buttons, bet_text, format_pick_alert,
                      format_pick_list, format_pick_list_parts, list_buttons, toggle_button)
+from .models import book_name
 from .runner import BotState, build_sources, run_cycle
 from .storage import Store
 from .streaks import LEAGUE_NAMES, Rules, StreakSettings, is_alert, todays
@@ -119,7 +120,8 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
         if cmd == "/estado":
             from .calibration import Calibration
             ago = int((datetime.now(timezone.utc) - state.last_cycle).total_seconds() // 60)
-            src = ", ".join(f"{k} {v}" for k, v in sorted(state.quotes_by_source.items()))
+            src = ", ".join(f"{book_name(k)} {v}" for k, v in
+                            sorted(state.quotes_by_source.items(), key=lambda kv: -kv[1]))
             cal = Calibration.load(cfg.get("calibration_path", "data/calibration.json"))
             cal_txt = (f"recalibrado el {datetime.fromtimestamp(cal.fitted_at, MADRID):%d/%m %H:%M}" if cal
                        else "recalibración pendiente (se hace sola)")
@@ -242,6 +244,10 @@ async def cmd_check(cfg: dict) -> None:
                         kinds = Counter(f"{q.scope}/{q.stat}" for q in qs)
                         ok += f", {len(qs)} prices in {evs[0].home} - {evs[0].away}: " + \
                               ", ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
+                        books = Counter(q.source for q in qs)
+                        if len(books) > 1:          # oddschecker: prices of many bookmakers
+                            ok += "\n" + " " * 25 + "casas: " + ", ".join(
+                                f"{b} {n}" for b, n in books.most_common())
                     print(f"{src.name:8s} {league['name']:15s} {ok}")
                 except Exception as e:
                     print(f"{src.name:8s} {league['name']:15s} FAIL {e!r}")

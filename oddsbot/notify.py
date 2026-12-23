@@ -10,11 +10,10 @@ from zoneinfo import ZoneInfo
 
 from curl_cffi.requests import AsyncSession
 
-from .models import PLAYER, STAT_LABELS_ES
+from .models import PLAYER, STAT_LABELS_ES, book_name
 
 log = logging.getLogger(__name__)
 MADRID = ZoneInfo("Europe/Madrid")
-SOURCE_NAMES = {"codere": "Codere", "paf": "Paf", "winamax": "Winamax", "bwin": "bwin"}
 DAYS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
 
 
@@ -46,11 +45,14 @@ def bet_text(pk) -> str:
 
 
 def book(source: str) -> str:
-    return SOURCE_NAMES.get(source, source)
+    return book_name(source)
 
 
-def others_text(pk) -> str:
-    return " · ".join(f"{book(s)} {odds(o)}" for s, o in sorted(pk.other_odds.items(), key=lambda kv: -kv[1]))
+def others_text(pk, top: int = 4) -> str:
+    """The other bookmakers, best price first; with many of them only the best `top`."""
+    items = sorted(pk.other_odds.items(), key=lambda kv: -kv[1])
+    text = " · ".join(f"{book(s)} {odds(o)}" for s, o in items[:top])
+    return text + (f" · y {len(items) - top} más" if len(items) > top else "")
 
 
 def lineup_text(pk) -> str:

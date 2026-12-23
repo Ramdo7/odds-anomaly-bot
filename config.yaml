@@ -14,6 +14,15 @@ sources:
   paf: true
   winamax: true
   bwin: true
+  oddschecker: true      # bet365, 888, Betfair, William Hill, DAZN Bet... a través de oddschecker.com/es
+
+oddschecker:
+  refresh_minutes: 10    # sus cuotas se leen como mucho cada 10 minutos (para no saturar la web)
+
+# Casas donde apuestas: solo estas pueden dar la cuota de un pick.
+# Las demás (Versus, Marca, LeoVegas, MonoPoly, Betway, Sportium...) cuentan solo como
+# referencia para la cuota de mercado.
+bet_at: [codere, paf, winamax, bwin, bet365, "888", betfair, williamhill, dazn, yosports]
 
 # ---------------------------------------------------------------------------
 # 1. Picks del modelo: el modelo calcula la probabilidad de cada suceso
@@ -98,27 +107,32 @@ leagues:
     paf: football/spain/la_liga        # ruta Kambi
     winamax: "1/32/36"                 # deporte/categoría/torneo
     bwin: 102829                       # competitionIds
+    oddschecker: espana/primera-division
   - name: Premier League
     espn: eng.1
     codere: 2817453708
     paf: football/england/premier_league
     winamax: "1/1/1"
     bwin: 102841
+    oddschecker: inglaterra/premier-league
   - name: Serie A
     espn: ita.1
     codere: 2817453710
     paf: football/italy/serie_a
     winamax: "1/31/33"
     bwin: 102846
+    oddschecker: italia/serie-a
   - name: Bundesliga
     espn: ger.1
     codere: 3064276758
     paf: football/germany/bundesliga
     winamax: "1/30/42"
     bwin: 102842
+    oddschecker: alemania/bundesliga
   - name: Ligue 1
     espn: fra.1
     codere: 3009195442
     paf: football/france/ligue_1
     winamax: "1/7/4"
     bwin: 102843
+    oddschecker: francia/ligue-1

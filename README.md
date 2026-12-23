@@ -1,6 +1,7 @@
 # Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga y Ligue 1
 
-Bot de Telegram que vigila Codere, Paf, Winamax y bwin en las 5 grandes ligas europeas y avisa de
+Bot de Telegram que vigila Codere, Paf, Winamax y bwin, y a través de Oddschecker España también bet365, 888,
+Betfair, William Hill, DAZN Bet y muchas más, en las 5 grandes ligas europeas, y avisa de
 dos tipos de oportunidad:
 
 1. **Picks del modelo 🎯.** Para cada línea de "más de" que ofrecen las casas, el modelo calcula
@@ -90,3 +91,14 @@ estable desde un servidor.
 pip install -r requirements.txt pytest
 pytest -q
 ```
+
+## Oddschecker y casas donde apuestas
+
+`oddschecker.com/es` junta las cuotas de casi todas las casas españolas. El bot lee de ahí los
+mercados de remates, faltas, córners y tarjetas (como mucho cada `oddschecker.refresh_minutes`).
+
+* `bet_at:` en `config.yaml` es la lista de casas donde tienes cuenta: solo ellas pueden dar la
+  cuota de un pick. Las demás (Marca, Versus, LeoVegas, Betway…) solo sirven para la cuota de mercado.
+* Las casas que comparten cuotas (Marca = Versus, 888 = William Hill, LeoVegas = YoSports = MonoPoly)
+  cuentan una sola vez como "otras casas".
+* Oddschecker tarda unos minutos en reflejar cambios: confirma la cuota en la casa antes de apostar.

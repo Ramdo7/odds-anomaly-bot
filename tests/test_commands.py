@@ -39,7 +39,7 @@ def test_commands(tmp_path):
     assert "apuesta 15 €" in today[0] and "racha 17/20" in today[0]
     tomorrow = asyncio.run(handle("/manana@MiBot"))
     assert "Codere 2,00" in tomorrow[0][0]
-    assert "codere 600" in asyncio.run(handle("/estado"))[0]
+    assert "Codere 600" in asyncio.run(handle("/estado"))[0]
     text, buttons = asyncio.run(handle("/balance"))[0]
     assert "Balance" in text and buttons[0][0][1] == "detail:all" and buttons[1][0][1] == "detail:mine"
     assert "/rachas" in asyncio.run(handle("/start"))[0]

@@ -35,6 +35,32 @@ MATCH = "match"
 OVER = "over"
 UNDER = "under"
 
+# Every bookmaker the bot can read: id -> (name shown in Telegram, price feed).
+# Bookmakers sharing a feed (Marca = Versus, 888 = William Hill...) price almost the same,
+# so they count once as "the other bookmakers".
+BOOKS = {
+    "codere": ("Codere", "codere"), "paf": ("Paf", "kambi"), "winamax": ("Winamax", "winamax"),
+    "bwin": ("bwin", "bwin"),
+    # read through Oddschecker
+    "bet365": ("bet365", "bet365"), "888": ("888sport", "888"), "williamhill": ("William Hill", "888"),
+    "betfair": ("Betfair", "betfair"), "dazn": ("DAZN Bet", "dazn"), "betway": ("Betway", "betway"),
+    "leovegas": ("LeoVegas", "leovegas"), "yosports": ("YoSports", "leovegas"),
+    "monopoly": ("MonoPoly Sports", "leovegas"), "versus": ("Versus", "versus"), "marca": ("Marca Apuestas", "versus"),
+    "sportium": ("Sportium", "sportium"), "retabet": ("Retabet", "retabet"), "luckia": ("Luckia", "luckia"),
+    "tonybet": ("TonyBet", "tonybet"), "1xbet": ("1xBet", "1xbet"), "jokerbet": ("Jokerbet", "jokerbet"),
+    "interwetten": ("Interwetten", "interwetten"), "olybet": ("Olybet", "olybet"), "casumo": ("Casumo", "casumo"),
+    "paston": ("Paston", "paston"), "casinobarcelona": ("Casino Barcelona", "casinobarcelona"),
+    "casinogranmadrid": ("Casino Gran Madrid", "kambi"),
+}
+
+
+def book_name(source: str) -> str:
+    return BOOKS.get(source, (source, source))[0]
+
+
+def book_group(source: str) -> str:
+    return BOOKS.get(source, (source, source))[1]
+
 
 @dataclass
 class Event:

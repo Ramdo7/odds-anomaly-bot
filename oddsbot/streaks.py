@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from .history import Snapshot
 from .model import ModelSet, ModelSettings
 from .models import (CARDS, CORNERS, FOULS_COMMITTED, FOULS_WON, PLAYER, SHOTS, SHOTS_ON_TARGET,
-                     TEAM, UNDER, Quote)
+                     TEAM, UNDER, Quote, book_group)
 from .names import same_player, team_similarity
 
 MADRID = ZoneInfo("Europe/Madrid")
@@ -56,6 +56,8 @@ class StreakSettings:
     outlier_margin: float = 1.07   # margin removed from over-only prices
     outlier_require_streak: bool = True   # same streak as model picks (12/20)
     outlier_model_min_ev: float = 0.0     # the model must also see EV >= 0 at that price
+    # bookmakers where you bet (config: bet_at); the others only count for the market price
+    bet_books: tuple = ()                 # empty: all of them
 
     @classmethod
     def from_cfg(cls, cfg: dict) -> "StreakSettings":
@@ -64,6 +66,8 @@ class StreakSettings:
             s["outliers" if k == "enabled" else f"outlier_{k}"] = v
         if "stakes" in cfg:
             s["stake_levels"] = [[lvl.get("up_to_ev"), lvl["eur"]] for lvl in cfg["stakes"]]
+        if cfg.get("bet_at"):
+            s["bet_books"] = tuple(str(b) for b in cfg["bet_at"])
         return cls(**{k: v for k, v in s.items() if k in cls.__dataclass_fields__})
 
 
@@ -264,6 +268,26 @@ def team_values(snap, tid, stat, st: StreakSettings, before: float | None = None
             if r.get(stat) is not None and (before is None or r["ts"] < before)][:st.window]
 
 
+def bettable_prices(by_source: dict, st: StreakSettings) -> dict:
+    """Only the bookmakers where you bet can give the price of a pick."""
+    if not st.bet_books:
+        return by_source
+    return {s: o for s, o in by_source.items() if s in st.bet_books}
+
+
+def independent_others(by_source: dict, best_source: str) -> dict:
+    """The other bookmakers' prices, one per price feed: Marca and Versus (one feed) count
+    once, and the best bookmaker's own sister brands do not count at all."""
+    own = book_group(best_source)
+    out: dict = {}
+    for s, o in sorted(by_source.items(), key=lambda kv: -kv[1]):
+        g = book_group(s)
+        if s == best_source or g == own or any(book_group(x) == g for x in out):
+            continue
+        out[s] = o          # the feed's highest price: the most conservative fair price
+    return out
+
+
 def fair_prob(over: float, under: float | None, margin: float) -> float:
     """A bookmaker's own probability for an over, its margin removed."""
     if under:
@@ -332,11 +356,13 @@ def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st, models: 
     rules = as_rules(st)
     team_league = getattr(snap, "team_league", None) or {}
     picks = PickList()
-    picks.prices = {f"{h}-{a}-{d:%Y%m%d}|{sc}|{sid}|{stt}|{ln}": max(by.values())
-                    for (h, a, d, sc, sid, stt, ln), by in overs.items() if by}
+    picks.prices = {}
     for gk, by_source in overs.items():
-        if not by_source:
+        bettable = bettable_prices(by_source, rules.base)
+        if not bettable:
             continue
+        h, a, d, sc, sid, stt, ln = gk
+        picks.prices[f"{h}-{a}-{d:%Y%m%d}|{sc}|{sid}|{stt}|{ln}"] = max(bettable.values())
         home_id, away_id, _, scope, sid, stat, line = gk
         league = team_league.get(home_id) or "esp.1"
         st = rules.get(league)
@@ -355,9 +381,9 @@ def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st, models: 
         threshold = int(round(line + 0.5))
         hits, run = count(values, threshold)
         n = len(values)
-        best_source = max(by_source, key=by_source.get)
-        best = by_source[best_source]
-        others = {s: o for s, o in by_source.items() if s != best_source}
+        best_source = max(bettable, key=bettable.get)
+        best = bettable[best_source]
+        others = independent_others(by_source, best_source)
         fair_others = [fair_prob(o, unders.get(gk, {}).get(s), st.outlier_margin) for s, o in others.items()]
         p_market = statistics.median(fair_others) if fair_others else None
         p_model = expected = None
