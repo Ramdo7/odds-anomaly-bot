@@ -605,3 +605,52 @@ def test_compare_per_league(league, tmp_path):
     assert eng_only and all(p.pick.league == "eng.1" for p in eng_only) and n_eng < replayed
     cmp_text = plain(simulate.compare(arch, snap, StreakSettings(), ModelSettings(), None, "3"))
     assert cmp_text.count("← ahora") == 2 and "🇪🇸 LaLiga" in cmp_text and "🏴 Premier" in cmp_text
+
+
+def test_benched_players_leave_the_list_and_the_balance(league, tmp_path, monkeypatch):
+    from oddsbot import runner
+    snap, _ = league
+    soon = datetime.now(timezone.utc) + timedelta(hours=5)
+    hot, _ = ladder(snap, 2)
+    ev = Event("codere", "1", "Athletic Club", "Real Betis", soon, key="codere:1")
+    quotes = [Quote(source=s, group=s, event=ev, stat=SHOTS, scope=TEAM, subject="away", subject_key="away",
+                    line=hot, side=OVER, odds=o) for s, o in (("codere", 4.0), ("bwin", 1.30))]
+
+    async def fake_collect(sources, cfg):
+        return quotes
+
+    lineup_out = {"on": False}
+
+    async def fake_lineups(picks, history, minutes):
+        for p in picks:                       # stands in for "ESPN says he is not in the XI"
+            p.lineup = False if lineup_out["on"] else None
+
+    monkeypatch.setattr(runner, "collect", fake_collect)
+    monkeypatch.setattr(runner, "build_sources", lambda client, cfg: [])
+    monkeypatch.setattr(runner, "add_lineups", fake_lineups)
+    cfg = {"picks": {}, "daily_summary": {"enabled": False}, "calibration_path": str(tmp_path / "c.json")}
+    store, tg, state = Store(str(tmp_path / "p.sqlite")), FakeTelegram(), BotState()
+    asyncio.run(runner.run_cycle(None, cfg, store, tg, history=FakeHistory(snap), state=state))
+    assert len(state.picks) == 1 and store.daily(mine=False)["pending"]["n"] == 1
+    # line-up out, player on the bench: gone from /rachas and from "everything recommended"
+    lineup_out["on"] = True
+    sent = asyncio.run(runner.run_cycle(None, cfg, store, tg, history=FakeHistory(snap), state=state))
+    assert sent == [] and state.picks == []
+    assert store.daily(mine=False)["pending"]["n"] == 0
+    # but a pick you bet stays in both balances
+    pid = store.db.execute("SELECT rowid FROM picks WHERE kind='list'").fetchone()[0]
+    store.mark_bet(pid, True)
+    assert store.daily(mine=False)["pending"]["n"] == 1 and store.daily(mine=True)["pending"]["n"] == 1
+
+
+def test_old_database_gets_the_benched_column(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.sqlite")
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE picks (key TEXT PRIMARY KEY, kind TEXT, bet INTEGER, result INTEGER, kickoff INTEGER,"
+               " stake REAL, odds REAL)")
+    db.execute("INSERT INTO picks VALUES ('list|x', 'list', NULL, NULL, 0, 10, 2.0)")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.daily(mine=False)["pending"]["n"] == 1

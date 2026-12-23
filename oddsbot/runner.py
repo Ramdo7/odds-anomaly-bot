@@ -193,6 +193,15 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
             await add_lineups(picks, history, lineup_minutes)
         except Exception as e:
             log.warning("line-ups failed: %r", e)
+    benched = [p for p in picks if p.lineup is False]
+    if benched:       # the line-up is out and the player does not start: the pick is gone
+        picks[:] = [p for p in picks if p.lineup is not False]
+        if not dry_run:
+            try:
+                store.mark_benched(benched)
+            except Exception as e:
+                log.warning("benched picks: %r", e)
+        log.info("picks removed, player not starting: %s", ", ".join(p.subject for p in benched))
     log.info("picks: %d (%d out of market), %d with alert", len(picks),
              sum(p.method == "outlier" for p in picks), sum(is_alert(p, rules) for p in picks))
     if state is not None:

@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS picks (
     p REAL, odds REAL, source TEXT, ev REAL, stake REAL, first_seen INTEGER,
     mkey TEXT, close_odds REAL, close_seen INTEGER, league TEXT,
     bet INTEGER, bet_at INTEGER, lineup_warned INTEGER,
-    result INTEGER, actual INTEGER, settled_at INTEGER
+    result INTEGER, actual INTEGER, settled_at INTEGER,
+    benched INTEGER        -- 1: the line-up came out and the player is not in the starting XI
 );
 CREATE TABLE IF NOT EXISTS pushed (key TEXT PRIMARY KEY, odds REAL, sent_at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -43,6 +44,10 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(picks)")}
+        if "benched" not in cols:                 # databases from before this column
+            self.db.execute("ALTER TABLE picks ADD COLUMN benched INTEGER")
+            self.db.commit()
 
     # ------------------------------------------------------------ meta
     def get_meta(self, key: str, default=None):
@@ -82,6 +87,17 @@ class Store:
             added += cur.rowcount
         self.db.commit()
         return added
+
+    def mark_benched(self, picks) -> int:
+        """Player picks whose player is not in the starting XI: out of "everything the bot
+        recommended" (unless you bet them: those stay in your balance)."""
+        n = 0
+        for pk in picks:
+            mk = pk.market_key()
+            n += self.db.execute("UPDATE picks SET benched=1 WHERE key IN (?, ?) AND benched IS NULL",
+                                 (f"list|{mk}", f"push|{mk}")).rowcount
+        self.db.commit()
+        return n
 
     def pick_id(self, kind: str, pk) -> int | None:
         row = self.db.execute("SELECT rowid FROM picks WHERE key=?", (f"{kind}|{pk.market_key()}",)).fetchone()
@@ -134,7 +150,8 @@ class Store:
     # ------------------------------------------------------------ euros
     def rows(self, mine: bool) -> list[sqlite3.Row]:
         """mine=True: what you bet (button); False: everything the bot recommended."""
-        sql = "SELECT * FROM picks WHERE bet=1" if mine else "SELECT * FROM picks WHERE kind='list'"
+        sql = ("SELECT * FROM picks WHERE bet=1" if mine else
+               "SELECT * FROM picks WHERE kind='list' AND (COALESCE(benched, 0)=0 OR bet=1)")
         return self.db.execute(sql + " ORDER BY kickoff").fetchall()
 
     def daily(self, mine: bool) -> dict:

@@ -34,8 +34,10 @@ quiera con `rules:` (por ejemplo `rules: {min_hit_rate: 0.70, list_min_ev: 0.20}
 * `/resumen` y mensaje automático a las 10:00: resultados de ayer en euros y picks de hoy.
 * `/simular`: qué habría pasado en los partidos ya jugados con las cuotas que había.
 * `/estado`: si el bot funciona y qué ha leído.
-* Jugadores: ✅ titular / 🪑 suplente cuando ESPN publica las alineaciones (~1 h antes), y aviso si
-  un jugador de un pick que te llegó no es titular.
+* Jugadores: ✅ titular cuando ESPN publica las alineaciones (~1 h antes). Si el jugador no es
+  titular, el pick desaparece de `/rachas`, no se avisa y sale del balance de "todo lo recomendado"
+  (si lo habías marcado como apostado, se queda en tu balance). Si ya te había llegado el aviso,
+  te llega otro diciendo que no es titular.
 
 ## Puesta en marcha (servidor con Docker)
 
