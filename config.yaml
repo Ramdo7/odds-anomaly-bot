@@ -1,5 +1,5 @@
 # ============================================================================
-#  Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga y Ligue 1
+#  Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga, Ligue 1 y Championship
 #  Tras cambiar algo aquí: git pull en el servidor y  docker compose restart
 # ============================================================================
 
@@ -136,3 +136,10 @@ leagues:
     winamax: "1/7/4"
     bwin: 102843
     oddschecker: francia/ligue-1
+  - name: Championship                 # 2.ª inglesa: 24 equipos, 46 jornadas, juega también en Navidad
+    espn: eng.2
+    codere: 2817453707
+    paf: football/england/the_championship
+    winamax: "1/1/2"
+    bwin: 102839
+    oddschecker: inglaterra/championship

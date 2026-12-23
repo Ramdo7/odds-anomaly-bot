@@ -66,7 +66,7 @@ def lineup_text(pk) -> str:
 
 
 LEAGUE_TAGS = {"esp.1": "🇪🇸 LaLiga", "eng.1": "🏴 Premier", "ita.1": "🇮🇹 Serie A",
-               "ger.1": "🇩🇪 Bundesliga", "fra.1": "🇫🇷 Ligue 1"}
+               "ger.1": "🇩🇪 Bundesliga", "fra.1": "🇫🇷 Ligue 1", "eng.2": "🏴 Championship"}
 
 
 def league_tag(pk) -> str:

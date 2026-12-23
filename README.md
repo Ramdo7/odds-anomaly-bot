@@ -1,7 +1,7 @@
-# Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga y Ligue 1
+# Bot de cuotas erróneas · LaLiga, Premier, Serie A, Bundesliga, Ligue 1 y Championship
 
 Bot de Telegram que vigila Codere, Paf, Winamax y bwin, y a través de Oddschecker España también bet365, 888,
-Betfair, William Hill, DAZN Bet y muchas más, en las 5 grandes ligas europeas, y avisa de
+Betfair, William Hill, DAZN Bet y muchas más, en las 5 grandes ligas europeas y la Championship inglesa, y avisa de
 dos tipos de oportunidad:
 
 1. **Picks del modelo 🎯.** Para cada línea de "más de" que ofrecen las casas, el modelo calcula
@@ -43,7 +43,7 @@ quiera con `rules:` (por ejemplo `rules: {min_hit_rate: 0.70, list_min_ev: 0.20}
 cp .env.example .env      # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, BWIN_ACCESS_ID
 docker compose build
 docker compose run --rm oddsbot python -m oddsbot check       # ¿llega a ESPN y a cada casa?
-docker compose run --rm oddsbot python -m oddsbot sync        # histórico de las 5 ligas (la 1.ª vez, ~10 minutos)
+docker compose run --rm oddsbot python -m oddsbot sync        # histórico de las 6 ligas (la 1.ª vez, ~10-15 minutos)
 docker compose run --rm oddsbot python -m oddsbot calibrate   # recalibración inicial (unos 2 minutos)
 docker compose run --rm oddsbot python -m oddsbot rachas      # ver los picks sin enviar nada
 docker compose up -d                                          # arrancar 24/7
@@ -73,7 +73,7 @@ Después de cambiar código: `git pull`, `docker compose build` y `docker compos
 | Archivo | Qué hace |
 |---|---|
 | `oddsbot/sources/` | Lectura de cada casa (Codere, Paf, Winamax, bwin) |
-| `oddsbot/history.py` | Histórico de las 5 ligas desde la API pública de ESPN, en `data/history.sqlite` |
+| `oddsbot/history.py` | Histórico de las 6 ligas desde la API pública de ESPN, en `data/history.sqlite` |
 | `oddsbot/model.py` | Modelo: media de la liga × ataque del equipo × defensa del rival, casa/fuera |
 | `oddsbot/calibration.py` | Recalibración diaria con el backtest |
 | `oddsbot/streaks.py` | Picks del modelo, cuotas fuera de mercado e importes |

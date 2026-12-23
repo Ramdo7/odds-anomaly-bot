@@ -72,7 +72,7 @@ class StreakSettings:
 
 
 LEAGUE_NAMES = {"esp.1": "LaLiga", "eng.1": "Premier League", "ita.1": "Serie A", "ger.1": "Bundesliga",
-                "fra.1": "Ligue 1"}
+                "fra.1": "Ligue 1", "eng.2": "Championship"}
 
 
 def _settings_kwargs(raw: dict) -> dict:
