@@ -18,7 +18,7 @@ import logging
 import re
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from .archive import Archive
 from .config import load_config, load_dotenv
@@ -110,8 +110,9 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
             text = await asyncio.to_thread(simulation_text, cfg, history.snapshot(), "3", False, False)
             return [text[i:i + 3900] for i in range(0, len(text), 3900)]
         if cmd not in ("/rachas", "/hoy", "/manana", "/mañana", "/resumen", "/estado"):
-            return ["Comandos:\n/rachas — picks de hoy: cuota justa, cuota de cada casa e importe\n"
-                    "/manana — picks de mañana\n/balance — ganancias y pérdidas de cada día en euros\n"
+            return ["Comandos:\n/rachas — todos los picks de los próximos 7 días, por día y partido: "
+                    "cuota justa, cuota de cada casa e importe\n"
+                    "/balance — ganancias y pérdidas de cada día en euros\n"
                     "/resumen — resultados de ayer y picks de hoy\n"
                     "/simular — qué habría pasado en los partidos ya jugados con las cuotas que había\n"
                     "/estado — estado del bot"]
@@ -137,9 +138,9 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
         if cmd == "/resumen":
             today_picks = todays(state.picks, today)
             return format_daily(today, store, today_picks, [p for p in today_picks if is_alert(p, st)])
-        day, label = (today, "hoy") if cmd in ("/rachas", "/hoy") else (today + timedelta(days=1), "mañana")
         out = []
-        for text, picks in format_pick_list_parts(todays(state.picks, day), f"📋 <b>Picks de {label}</b>"):
+        days = cfg.get("lookahead_hours", 168) // 24
+        for text, picks in format_pick_list_parts(list(state.picks), f"📋 <b>Picks de los próximos {days} días</b>"):
             items = []
             for pk in picks:
                 pid = store.pick_id("list", pk)
@@ -204,10 +205,8 @@ async def cmd_rachas(cfg: dict) -> None:
         await run_cycle(client, cfg, Store(cfg["db_path"]), Telegram(client), dry_run=True,
                         history=make_history(client, cfg), state=state)
     st = Rules.from_cfg(cfg)
-    today = datetime.now(MADRID).date()
-    for day, label in ((today, "hoy"), (today + timedelta(days=1), "mañana")):
-        for msg in format_pick_list(todays(state.picks, day), f"Picks de {label}"):
-            print(plain(msg), "\n")
+    for msg in format_pick_list(state.picks, "Picks"):
+        print(plain(msg), "\n")
     alerts = [p for p in state.picks if is_alert(p, st)]
     for pk in alerts:
         print(plain(format_pick_alert(pk)), "\n")

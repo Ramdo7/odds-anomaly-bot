@@ -6,7 +6,10 @@
 # Cada cuántos segundos se leen las casas (con 5 ligas, cada lectura tarda 1-3 minutos)
 poll_seconds: 300
 # Solo partidos que empiezan en las próximas N horas
-lookahead_hours: 48
+lookahead_hours: 168     # partidos de los próximos 7 días
+far:                     # los de dentro de más de 48 h se leen como mucho cada 30 min
+  hours: 48
+  refresh_minutes: 30
 
 # Casas (true = activada)
 sources:

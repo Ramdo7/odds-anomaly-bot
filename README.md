@@ -28,7 +28,8 @@ quiera con `rules:` (por ejemplo `rules: {min_hit_rate: 0.70, list_min_ev: 0.20}
 
 * **Aviso automático** con EV de +25 % o más, y solo si al menos 2 casas ofrecen esa línea. Lleva
   la cuota justa, la cuota de cada casa, cuánto apostar y un botón **💸 Apostado**.
-* `/rachas`, `/manana`: picks de hoy y de mañana, con la cuota justa, la cuota de cada casa y el importe.
+* `/rachas`: todos los picks de los próximos 7 días, separados por día y partido, con la cuota justa,
+  la cuota de cada casa y el importe. Los partidos de dentro de más de 48 h se leen cada 30 min (`far:`).
 * `/balance`: ganancias y pérdidas de cada día en euros, en dos apartados: lo que tú apuestas
   (botón) y todo lo que recomienda el bot. Se actualiza solo unas horas después de cada partido.
 * `/resumen` y mensaje automático a las 10:00: resultados de ayer en euros y picks de hoy.

@@ -32,13 +32,16 @@ def test_commands(tmp_path):
     today = [re.sub(r"</?b>", "", text) for text, _ in replies]
     buttons = replies[0][1]
     pid = store.pick_id("list", state.picks[0])
-    assert buttons == [[("💸 1. Real Sociedad 10+ remates", f"bet:{pid}")]]
+    assert buttons[0] == [("💸 1. Real Sociedad 10+ remates", f"bet:{pid}")] and len(buttons) == 2
     assert "1. 🎯 Real Sociedad 10+ remates" in today[0]
-    assert len(today) == 1 and "1 picks del modelo" in today[0]
+    assert len(today) == 1 and "2 picks del modelo" in today[0] and "próximos 7 días" in today[0]
     assert "Justa 1,60 (modelo) → Codere 2,40" in today[0] and "bwin 1,70" in today[0]
     assert "apuesta 15 €" in today[0] and "racha 17/20" in today[0]
-    tomorrow = asyncio.run(handle("/manana@MiBot"))
-    assert "Codere 2,00" in tomorrow[0][0]
+    # today's and tomorrow's picks together, each day with its header, today first
+    assert "📅 HOY · " in today[0] and "📅 MAÑANA · " in today[0]
+    assert today[0].index("HOY") < today[0].index("Codere 2,40") < today[0].index("MAÑANA") \
+        < today[0].index("Codere 2,00")
+    assert asyncio.run(handle("/manana@MiBot"))[0][0] == replies[0][0]     # old command: same list
     assert "Codere 600" in asyncio.run(handle("/estado"))[0]
     text, buttons = asyncio.run(handle("/balance"))[0]
     assert "Balance" in text and buttons[0][0][1] == "detail:all" and buttons[1][0][1] == "detail:mine"

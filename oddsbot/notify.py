@@ -119,6 +119,20 @@ def _split(blocks: list, header: str, limit: int = 3600) -> list[tuple[str, list
     return msgs
 
 
+WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def day_label(day, today=None) -> str:
+    """"Hoy · jueves 24/12", "Mañana · viernes 25/12", "Sábado 26/12"."""
+    today = today or datetime.now(MADRID).date()
+    name = f"{WEEKDAYS[day.weekday()]} {day:%d/%m}"
+    if day == today:
+        return f"Hoy · {name}"
+    if (day - today).days == 1:
+        return f"Mañana · {name}"
+    return name[0].upper() + name[1:]
+
+
 def format_pick_list(picks: list, title: str) -> list[str]:
     """/rachas: grouped by match; every pick shows fair odds vs each bookmaker and the stake."""
     return [text for text, _ in format_pick_list_parts(picks, title)]
@@ -134,10 +148,15 @@ def format_pick_list_parts(picks: list, title: str) -> list[tuple[str, list]]:
         by_match.setdefault(pk.match_id, []).append(pk)
     blocks = []
     number = 0
+    last_day = None
     for items in by_match.values():
         first = items[0]
         title_row = (f"{league_tag(first)} · <b>{html.escape(first.home)} - {html.escape(first.away)}</b> · "
                      f"{first.start.astimezone(MADRID):%H:%M}")
+        day = first.start.astimezone(MADRID).date()
+        if day != last_day:                  # a header for every day
+            title_row = f"📅 <b>{day_label(day).upper()}</b>\n\n" + title_row
+            last_day = day
         rows = []
         for pk in items:
             number += 1
@@ -246,8 +265,7 @@ class Telegram:
     async def set_commands(self) -> None:
         await self.client.post(f"https://api.telegram.org/bot{self.token}/setMyCommands", json={
             "commands": [
-                {"command": "rachas", "description": "Picks de hoy: cuota justa, cuota de cada casa e importe"},
-                {"command": "manana", "description": "Picks de mañana"},
+                {"command": "rachas", "description": "Todos los picks de los próximos 7 días, por día y partido"},
                 {"command": "balance", "description": "Ganancias y pérdidas de cada día en euros"},
                 {"command": "resumen", "description": "Resultados de ayer y picks de hoy"},
                 {"command": "simular", "description": "Qué habría pasado en los partidos ya jugados"},

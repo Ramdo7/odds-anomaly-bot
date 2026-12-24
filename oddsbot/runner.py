@@ -7,7 +7,7 @@ import logging
 import os
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
 from curl_cffi.requests import AsyncSession
@@ -75,12 +75,35 @@ async def _events_for(src: Source, cfg: dict, errors: dict | None = None) -> lis
     return out
 
 
-async def _quotes_for(src: Source, event: Event) -> list[Quote]:
+# prices of matches far ahead, kept between cycles: (source, match id) -> (time, quotes)
+_far_cache: dict = {}
+
+
+async def _quotes_for(src: Source, event: Event, cfg: dict | None = None) -> list[Quote]:
+    """Prices of one match. Matches more than `far.hours` ahead are read at most every
+    `far.refresh_minutes` (their prices move slowly, and it spares the bookmakers' sites)."""
+    far = (cfg or {}).get("far") or {}
+    now = time.time()
+    is_far = event.start.timestamp() - now > float(far.get("hours", 48)) * 3600
+    key = (src.name, event.source_id)
+    if is_far:
+        hit = _far_cache.get(key)
+        if hit and now - hit[0] < float(far.get("refresh_minutes", 30)) * 60:
+            return [replace(q, event=event) for q in hit[1]]
     try:
-        return await src.event_quotes(event)
+        quotes = await src.event_quotes(event)
     except Exception as e:
         log.warning("%s: %s - %s failed: %r", src.name, event.home, event.away, e)
         return []
+    if is_far:
+        _far_cache[key] = (now, quotes)
+    else:
+        _far_cache.pop(key, None)
+    if len(_far_cache) > 2000:               # forget matches already played
+        for k, (t, _) in list(_far_cache.items()):
+            if now - t > 86400:
+                del _far_cache[k]
+    return quotes
 
 
 async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
@@ -94,7 +117,7 @@ async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
         for e in evs:
             groups_per_key.setdefault(e.key, set()).add(s.group)
     pairs = [(s, e) for s, evs in zip(sources, event_lists) for e in evs if len(groups_per_key[e.key]) >= 2]
-    results = await asyncio.gather(*(_quotes_for(s, e) for s, e in pairs))
+    results = await asyncio.gather(*(_quotes_for(s, e, cfg) for s, e in pairs))
     # suspended markets come with odds 0 or 1.00: they are not a price anyone can take
     quotes = QuoteList(q for qs in results for q in qs if q.odds and q.odds > 1.0)
     quotes.stats = {s.name: {"events": len(evs), "errors": errors.get(s.name, 0), "quotes": 0}
