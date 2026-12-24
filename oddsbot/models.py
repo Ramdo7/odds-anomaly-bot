@@ -36,7 +36,7 @@ OVER = "over"
 UNDER = "under"
 
 # Every bookmaker the bot can read: id -> (name shown in Telegram, price feed).
-# Bookmakers sharing a feed (Marca = Versus, 888 = William Hill...) price almost the same,
+# Bookmakers sharing a feed (Marca = Versus, 888 = William Hill, Paf = LeoVegas...) price almost the same,
 # so they count once as "the other bookmakers".
 BOOKS = {
     "codere": ("Codere", "codere"), "paf": ("Paf", "kambi"), "winamax": ("Winamax", "winamax"),
@@ -44,8 +44,9 @@ BOOKS = {
     # read through Oddschecker
     "bet365": ("bet365", "bet365"), "888": ("888sport", "888"), "williamhill": ("William Hill", "888"),
     "betfair": ("Betfair", "betfair"), "dazn": ("DAZN Bet", "dazn"), "betway": ("Betway", "betway"),
-    "leovegas": ("LeoVegas", "leovegas"), "yosports": ("YoSports", "leovegas"),
-    "monopoly": ("MonoPoly Sports", "leovegas"), "versus": ("Versus", "versus"), "marca": ("Marca Apuestas", "versus"),
+    # LeoVegas, YoSports and MonoPoly run on Kambi, like Paf: the same prices
+    "leovegas": ("LeoVegas", "kambi"), "yosports": ("YoSports", "kambi"),
+    "monopoly": ("MonoPoly Sports", "kambi"), "versus": ("Versus", "versus"), "marca": ("Marca Apuestas", "versus"),
     "sportium": ("Sportium", "sportium"), "retabet": ("Retabet", "retabet"), "luckia": ("Luckia", "luckia"),
     "tonybet": ("TonyBet", "tonybet"), "1xbet": ("1xBet", "1xbet"), "jokerbet": ("Jokerbet", "jokerbet"),
     "interwetten": ("Interwetten", "interwetten"), "olybet": ("Olybet", "olybet"), "casumo": ("Casumo", "casumo"),

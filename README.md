@@ -8,7 +8,8 @@ dos tipos de oportunidad:
    la probabilidad del suceso a partir del histórico de ESPN. Tiene en cuenta el ritmo del
    equipo o del jugador, el rival, si juega en casa o fuera y la forma reciente, y se recalibra
    cada día con sus propios resultados. Un pick sale si cumple las tres condiciones:
-   * **racha** de 12/20 o mejor en sus últimos 20 partidos de liga;
+   * **racha** de 12/20 o mejor en sus últimos 20 partidos de su liga actual (un equipo recién
+     ascendido o un jugador recién fichado de otra liga necesita 10/14 partidos en ella);
    * **cuota justa** del modelo de 2,00 o menos;
    * **EV** = mejor cuota × probabilidad − 1 de +10 % o más.
 2. **Cuotas fuera de mercado ⚠️.** Una casa paga claramente más que las demás por lo mismo. La
@@ -102,7 +103,7 @@ mercados de remates, faltas, córners y tarjetas (como mucho cada `oddschecker.r
 
 * `bet_at:` en `config.yaml` es la lista de casas donde tienes cuenta: solo ellas pueden dar la
   cuota de un pick. Las demás (Marca, Versus, LeoVegas, Betway…) solo sirven para la cuota de mercado.
-* Las casas que comparten cuotas (Marca = Versus, 888 = William Hill, LeoVegas = YoSports = MonoPoly)
+* Las casas que comparten cuotas (Marca = Versus, 888 = William Hill, Paf = LeoVegas = YoSports = MonoPoly)
   cuentan una sola vez como "otras casas".
 * Oddschecker tarda unos minutos en reflejar cambios: confirma la cuota en la casa antes de apostar.
 

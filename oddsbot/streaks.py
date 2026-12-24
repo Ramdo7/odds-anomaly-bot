@@ -256,16 +256,35 @@ class Resolver:
         return (home_id, away_id, sid, team_id) if sid else None
 
 
-def player_values(snap, pid, stat, st: StreakSettings, before: float | None = None) -> list[int]:
-    """His counts in 60+ minute matches, newest first."""
+def _match_league(snap, row) -> str | None:
+    m = snap.matches.get(row.get("event_id"))
+    return row.get("league") or (m or {}).get("league")
+
+
+def _in_league(snap, row, league: str | None) -> bool:
+    if league is None:
+        return True
+    lg = _match_league(snap, row)
+    return lg is None or lg == league          # unknown league: counts
+
+
+def player_values(snap, pid, stat, st: StreakSettings, before: float | None = None,
+                  league: str | None = None) -> list[int]:
+    """His counts in 60+ minute matches, newest first. With `league`, only matches of that
+    league: a player who has just arrived from another league starts his streak again."""
     rows = [r for r in snap.player_rows.get(pid, []) if r["minutes"] >= st.player_min_minutes
-            and (before is None or r["ts"] < before)]
+            and (before is None or r["ts"] < before)
+            and _in_league(snap, r, league)]
     return [r[stat] for r in rows if r.get(stat) is not None][:st.window]
 
 
-def team_values(snap, tid, stat, st: StreakSettings, before: float | None = None) -> list[int]:
+def team_values(snap, tid, stat, st: StreakSettings, before: float | None = None,
+                league: str | None = None) -> list[int]:
+    """Newest first. With `league`, only matches of that league: a team just promoted
+    does not carry its Championship numbers into the Premier League."""
     return [r[stat] for r in snap.team_series.get(tid, [])
-            if r.get(stat) is not None and (before is None or r["ts"] < before)][:st.window]
+            if r.get(stat) is not None and (before is None or r["ts"] < before)
+            and _in_league(snap, r, league)][:st.window]
 
 
 def bettable_prices(by_source: dict, st: StreakSettings) -> dict:
@@ -371,11 +390,11 @@ def evaluate(overs: dict, unders: dict, info: dict, snap: Snapshot, st, models: 
         is_home = team_id == home_id
         opp = away_id if is_home else home_id
         if scope == TEAM:
-            values = team_values(snap, sid, stat, st, before)
+            values = team_values(snap, sid, stat, st, before, league=league)
             display = snap.team_names.get(sid, li.subject)
             min_games = st.min_games
         else:
-            values = player_values(snap, sid, stat, st, before)
+            values = player_values(snap, sid, stat, st, before, league=league)
             display = snap.player_names.get(sid, li.subject)
             min_games = st.player_min_games
         threshold = int(round(line + 0.5))
