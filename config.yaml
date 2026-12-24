@@ -16,6 +16,10 @@ sources:
   bwin: true
   oddschecker: true      # bet365, 888, Betfair, William Hill, DAZN Bet... a través de oddschecker.com/es
 
+health:                  # aviso por Telegram si una casa deja de dar cuotas
+  hours: 3               # ...durante 3 horas mientras las demás sí dan (hay partidos con mercados)
+  min_other_quotes: 100
+
 oddschecker:
   refresh_minutes: 10    # sus cuotas se leen como mucho cada 10 minutos (para no saturar la web)
 

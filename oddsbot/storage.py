@@ -176,6 +176,32 @@ class Store:
                 d["staked"] += r["stake"]
         return {"days": dict(sorted(days.items())), "pending": pending}
 
+    def clv(self, mine: bool, now: float | None = None, max_gap_h: float = 3.0) -> dict:
+        """Closing line value of the picks whose match has started: the price you got vs the
+        best price just before kick-off (only lines still priced in the last `max_gap_h` hours).
+        {"n", "beat" (closed lower: you got a better price), "same", "worse", "avg" (mean of
+        odds / closing odds - 1), "by_method": {method: {"n", "beat", "avg"}}}"""
+        now = now or time.time()
+        out = {"n": 0, "beat": 0, "same": 0, "worse": 0, "avg": 0.0, "by_method": {}}
+        total = 0.0
+        for r in self.rows(mine):
+            if r["kickoff"] > now or not r["close_odds"] or not r["odds"] or r["close_seen"] is None \
+                    or r["close_seen"] < r["kickoff"] - max_gap_h * 3600:
+                continue
+            edge = r["odds"] / r["close_odds"] - 1
+            out["n"] += 1
+            total += edge
+            key = "beat" if edge > 0.005 else "worse" if edge < -0.005 else "same"
+            out[key] += 1
+            m = out["by_method"].setdefault(r["method"] or "model", {"n": 0, "beat": 0, "sum": 0.0})
+            m["n"] += 1
+            m["beat"] += key == "beat"
+            m["sum"] += edge
+        out["avg"] = total / out["n"] if out["n"] else 0.0
+        for m in out["by_method"].values():
+            m["avg"] = m.pop("sum") / m["n"]
+        return out
+
     def settled_on(self, day, mine: bool) -> list[sqlite3.Row]:
         """Settled picks of one Madrid date."""
         return [r for r in self.rows(mine) if r["result"] is not None

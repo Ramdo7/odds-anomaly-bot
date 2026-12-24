@@ -5,6 +5,7 @@ import asyncio
 import html
 import logging
 import os
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,7 @@ from .calibration import Calibration
 from .history import History
 from .matching import assign_event_keys, assign_player_keys
 from .model import ModelSet, ModelSettings
-from .models import PLAYER, STAT_LABELS_ES, Event, Quote
+from .models import PLAYER, STAT_LABELS_ES, Event, Quote, book_name
 from .notify import MADRID, Telegram, bet_buttons, format_pick_alert, odds
 from .sources.base import Source
 from .sources.bwin import Bwin, BwinMissingKey
@@ -50,7 +51,12 @@ def league_codes(cfg: dict) -> dict:
     return {lg["name"]: lg.get("espn", "esp.1") for lg in cfg.get("leagues") or DEFAULT_LEAGUES}
 
 
-async def _events_for(src: Source, cfg: dict) -> list[Event]:
+class QuoteList(list):
+    """The quotes of a cycle, plus .stats: {source: {"events", "errors", "quotes"}}."""
+    stats: dict = {}
+
+
+async def _events_for(src: Source, cfg: dict, errors: dict | None = None) -> list[Event]:
     now = datetime.now(timezone.utc)
     horizon = now + timedelta(hours=cfg["lookahead_hours"])
     out = []
@@ -62,6 +68,8 @@ async def _events_for(src: Source, cfg: dict) -> list[Event]:
             return []
         except Exception as e:
             log.warning("%s: listing %s failed: %r", src.name, league["name"], e)
+            if errors is not None:
+                errors[src.name] = errors.get(src.name, 0) + 1
             continue
         out += [e for e in evs if now < e.start <= horizon]
     return out
@@ -76,7 +84,8 @@ async def _quotes_for(src: Source, event: Event) -> list[Quote]:
 
 
 async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
-    event_lists = await asyncio.gather(*(_events_for(s, cfg) for s in sources))
+    errors: dict = {}
+    event_lists = await asyncio.gather(*(_events_for(s, cfg, errors) for s in sources))
     events = [e for evs in event_lists for e in evs]
     assign_event_keys(events)
     # only fetch markets for matches that at least two bookmakers list
@@ -84,11 +93,14 @@ async def collect(sources: list[Source], cfg: dict) -> list[Quote]:
     for s, evs in zip(sources, event_lists):
         for e in evs:
             groups_per_key.setdefault(e.key, set()).add(s.group)
-    tasks = [_quotes_for(s, e) for s, evs in zip(sources, event_lists) for e in evs
-             if len(groups_per_key[e.key]) >= 2]
-    results = await asyncio.gather(*tasks)
+    pairs = [(s, e) for s, evs in zip(sources, event_lists) for e in evs if len(groups_per_key[e.key]) >= 2]
+    results = await asyncio.gather(*(_quotes_for(s, e) for s, e in pairs))
     # suspended markets come with odds 0 or 1.00: they are not a price anyone can take
-    quotes = [q for qs in results for q in qs if q.odds and q.odds > 1.0]
+    quotes = QuoteList(q for qs in results for q in qs if q.odds and q.odds > 1.0)
+    quotes.stats = {s.name: {"events": len(evs), "errors": errors.get(s.name, 0), "quotes": 0}
+                    for s, evs in zip(sources, event_lists)}
+    for (s, _), qs in zip(pairs, results):
+        quotes.stats[s.name]["quotes"] += sum(1 for q in qs if q.odds and q.odds > 1.0)
     assign_player_keys(quotes)
     log.info("cycle: %d events, %d quotes from %s", len(events), len(quotes),
              ", ".join(f"{s.name}={len(evs)}" for s, evs in zip(sources, event_lists)))
@@ -104,6 +116,52 @@ class BotState:
     history_counts: dict = field(default_factory=dict)
     models: object = None
     models_key: tuple = ()
+    sources_down: list = field(default_factory=list)
+
+
+async def check_sources(cfg: dict, store, telegram, stats: dict, now: float | None = None) -> list[str]:
+    """Telegram warning when a source has given no prices for `health.hours` while the others
+    do (so there are matches with markets open), and another when it comes back.
+    Returns the sources that are down now."""
+    hc = cfg.get("health") or {}
+    if not stats or not hc.get("enabled", True):
+        return []
+    now = now or time.time()
+    limit = float(hc.get("hours", 3)) * 3600
+    min_others = int(hc.get("min_other_quotes", 100))
+    down = []
+    for name, st in stats.items():
+        label = book_name(name)
+        others = sum(v["quotes"] for k, v in stats.items() if k != name)
+        ok_key, down_key = f"source_ok:{name}", f"source_down:{name}"
+        if st["quotes"] > 0 or others < min_others:
+            # working, or nobody has prices now (no matches soon): nothing to blame it for
+            if store.get_meta(down_key) and st["quotes"] > 0:
+                await telegram.send(f"✅ <b>{label}</b> vuelve a dar cuotas.")
+                store.set_meta(down_key, "")
+            store.set_meta(ok_key, str(int(now)))
+            continue
+        since = float(store.get_meta(ok_key) or 0)
+        if not since:
+            store.set_meta(ok_key, str(int(now)))
+            continue
+        if now - since < limit:
+            continue
+        down.append(name)
+        if store.get_meta(down_key):
+            continue                                   # already warned
+        hours = (now - since) / 3600
+        if st["errors"] and not st["events"]:
+            why = "da error al pedir los partidos (puede que bloquee al servidor o haya cambiado su web)"
+        elif not st["events"]:
+            why = "no encuentra partidos (puede que haya cambiado su web)"
+        else:
+            why = (f"encuentra {st['events']} partidos pero ninguna cuota de nuestros mercados "
+                   "(puede que aún no los haya abierto o que haya cambiado su web)")
+        await telegram.send(f"⚠️ <b>{label}</b> lleva {int(hours)} h sin dar cuotas: {why}. "
+                            f"Las demás casas siguen funcionando. Si sigue así, pásale un <code>check</code>.")
+        store.set_meta(down_key, str(int(now)))
+    return down
 
 
 def get_models(cfg: dict, snap, history, state: BotState | None) -> ModelSet:
@@ -211,6 +269,13 @@ async def run_cycle(client: AsyncSession, cfg: dict, store: Store, telegram: Tel
         state.history_counts = history.counts()
     if dry_run:
         return list(picks)
+
+    try:                                     # a bookmaker that stopped giving prices
+        down = await check_sources(cfg, store, telegram, getattr(quotes, "stats", {}))
+        if state is not None:
+            state.sources_down = down
+    except Exception as e:
+        log.warning("source health check failed: %r", e)
 
     try:                                     # results tracking for /balance
         store.track_picks(picks, "list")

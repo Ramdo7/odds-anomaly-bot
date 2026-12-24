@@ -73,13 +73,40 @@ def _section(title: str, data: dict, days_shown: int) -> list[str]:
     return out
 
 
+CLV_MIN = 30      # below this many picks the closing-price figures are still mostly noise
+
+
+def clv_lines(c: dict) -> list[str]:
+    """"📉 Cuota de cierre" lines of a balance section."""
+    if not c["n"]:
+        return []
+    pct_ = lambda a, b: f"{100 * a / b:.0f} %"
+    signed = lambda x: f"{100 * x:+.1f}".replace(".", ",").replace("-", "−") + " %"
+    line = (f"📉 Cuota de cierre ({c['n']} picks): el {pct_(c['beat'], c['n'])} cerró más baja · "
+            f"de media cogiste un {signed(c['avg'])} sobre el cierre")
+    if c["n"] < CLV_MIN:
+        line += " (aún pocos)"
+    out = [line]
+    names = {"model": "🎯", "outlier": "⚠️"}
+    parts = [f"{names.get(k, k)} {pct_(m['beat'], m['n'])} más baja, {signed(m['avg'])} ({m['n']})"
+             for k, m in sorted(c["by_method"].items()) if m["n"] >= 5]
+    if len(parts) > 1:
+        out.append("   " + " · ".join(parts))
+    return out
+
+
 def format_balance(store: Store, days_shown: int = 14) -> str:
     out = ["📒 <b>Balance</b> · ganancias y pérdidas de cada día", ""]
     out += _section("💸 Tus apuestas (botón «Apostado»)", store.daily(mine=True), days_shown)
+    out += clv_lines(store.clv(mine=True))
     out.append("")
     out += _section("🤖 Todo lo que recomienda el bot", store.daily(mine=False), days_shown)
+    out += clv_lines(store.clv(mine=False))
     out += ["", "ℹ️ Cada pick cuenta con su importe recomendado (10, 15 o 20 €) y la cuota a la que salió. "
-                "Se actualiza solo unas horas después de cada partido."]
+                "Se actualiza solo unas horas después de cada partido.",
+            "📉 Si la mayoría de picks cierran más bajos que cuando salieron, el bot coge cuotas mejores "
+            "que las del final del mercado: es la primera señal de que encuentra valor de verdad "
+            f"(fiable a partir de unos {CLV_MIN}-50 picks; los euros necesitan cientos)."]
     return "\n".join(out)
 
 

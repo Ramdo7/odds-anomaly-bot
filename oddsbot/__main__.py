@@ -131,7 +131,9 @@ def command_handler(cfg: dict, state: BotState, store: Store, history: History |
             return [f"✅ Último ciclo hace {ago} min\nCuotas leídas: {src or 'ninguna'}\n"
                     f"Histórico: {per_league or 'vacío'}\n"
                     f"Modelo: {cal_txt}\nPicks ahora: {len(state.picks)}"
-                    + (f" ({', '.join(f'{k} {v}' for k, v in picks_by.most_common())})" if picks_by else "")]
+                    + (f" ({', '.join(f'{k} {v}' for k, v in picks_by.most_common())})" if picks_by else "")
+                    + (f"\n⚠️ Sin cuotas desde hace horas: {', '.join(book_name(x) for x in state.sources_down)}"
+                       if state.sources_down else "")]
         if cmd == "/resumen":
             today_picks = todays(state.picks, today)
             return format_daily(today, store, today_picks, [p for p in today_picks if is_alert(p, st)])

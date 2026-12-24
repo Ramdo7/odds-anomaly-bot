@@ -51,6 +51,7 @@ BOOKS = {
     "interwetten": ("Interwetten", "interwetten"), "olybet": ("Olybet", "olybet"), "casumo": ("Casumo", "casumo"),
     "paston": ("Paston", "paston"), "casinobarcelona": ("Casino Barcelona", "casinobarcelona"),
     "casinogranmadrid": ("Casino Gran Madrid", "kambi"),
+    "oddschecker": ("Oddschecker", "oddschecker"),        # the source, not a bookmaker
 }
 
 

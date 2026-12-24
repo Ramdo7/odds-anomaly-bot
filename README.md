@@ -104,3 +104,12 @@ mercados de remates, faltas, córners y tarjetas (como mucho cada `oddschecker.r
 * Las casas que comparten cuotas (Marca = Versus, 888 = William Hill, LeoVegas = YoSports = MonoPoly)
   cuentan una sola vez como "otras casas".
 * Oddschecker tarda unos minutos en reflejar cambios: confirma la cuota en la casa antes de apostar.
+
+## Cuota de cierre y casas caídas
+
+* `/balance` muestra, en cada sección, la **cuota de cierre** (📉): de los picks cuyo partido ya empezó,
+  qué porcentaje cerró con una cuota más baja que cuando salió, y cuánto mejor fue de media la tuya.
+  Si la mayoría cierran más bajos, el bot encuentra valor antes que el mercado (fiable desde ~30-50 picks).
+* Si una casa (o Oddschecker) lleva `health.hours` (3) horas sin dar cuotas mientras las demás sí dan,
+  llega un aviso por Telegram explicando el motivo probable, y otro cuando vuelve. `/estado` también lo dice.
+
